@@ -7,18 +7,17 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
 	cinderdb "github.com/vexxhost/openstack_database_exporter/internal/db/cinder"
-)
-
-const (
-	// Cinder default quota for gigabytes and backup_gigabytes
-	cinderDefaultGigabytesQuota = 1000
+	"github.com/vexxhost/openstack_database_exporter/internal/dynamic"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	limitsVolumeMaxGbDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "limits_volume_max_gb"),
+	limitsVolumeMaxGbDesc = util.NewMetric(
 		"limits_volume_max_gb",
+		Namespace,
+		Subsystem,
 		[]string{
 			"tenant",
 			"tenant_id",
@@ -26,9 +25,10 @@ var (
 		nil,
 	)
 
-	limitsVolumeUsedGbDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "limits_volume_used_gb"),
+	limitsVolumeUsedGbDesc = util.NewMetric(
 		"limits_volume_used_gb",
+		Namespace,
+		Subsystem,
 		[]string{
 			"tenant",
 			"tenant_id",
@@ -36,9 +36,10 @@ var (
 		nil,
 	)
 
-	limitsBackupMaxGbDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "limits_backup_max_gb"),
+	limitsBackupMaxGbDesc = util.NewMetric(
 		"limits_backup_max_gb",
+		Namespace,
+		Subsystem,
 		[]string{
 			"tenant",
 			"tenant_id",
@@ -46,9 +47,10 @@ var (
 		nil,
 	)
 
-	limitsBackupUsedGbDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "limits_backup_used_gb"),
+	limitsBackupUsedGbDesc = util.NewMetric(
 		"limits_backup_used_gb",
+		Namespace,
+		Subsystem,
 		[]string{
 			"tenant",
 			"tenant_id",
@@ -56,9 +58,10 @@ var (
 		nil,
 	)
 
-	volumeTypeQuotaGigabytesDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "volume_type_quota_gigabytes"),
+	volumeTypeQuotaGigabytesDesc = util.NewMetric(
 		"volume_type_quota_gigabytes",
+		Namespace,
+		Subsystem,
 		[]string{
 			"tenant",
 			"tenant_id",
@@ -66,6 +69,14 @@ var (
 		},
 		nil,
 	)
+
+	volumeLimitsAllDescs = map[string]*util.Metric{
+		limitsBackupMaxGbDesc.Key:        limitsBackupMaxGbDesc,
+		limitsBackupUsedGbDesc.Key:       limitsBackupUsedGbDesc,
+		limitsVolumeMaxGbDesc.Key:        limitsVolumeMaxGbDesc,
+		limitsVolumeUsedGbDesc.Key:       limitsVolumeUsedGbDesc,
+		volumeTypeQuotaGigabytesDesc.Key: volumeTypeQuotaGigabytesDesc,
+	}
 )
 
 type projectQuotaInfo struct {
@@ -84,6 +95,11 @@ type LimitsCollector struct {
 	projectResolver *project.Resolver
 }
 
+type quotaKey struct {
+	ProjectID string
+	Resource  string
+}
+
 func NewLimitsCollector(db *sql.DB, logger *slog.Logger, projectResolver *project.Resolver) *LimitsCollector {
 	return &LimitsCollector{
 		db:      db,
@@ -98,20 +114,57 @@ func NewLimitsCollector(db *sql.DB, logger *slog.Logger, projectResolver *projec
 }
 
 func (c *LimitsCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- limitsVolumeMaxGbDesc
-	ch <- limitsVolumeUsedGbDesc
-	ch <- limitsBackupMaxGbDesc
-	ch <- limitsBackupUsedGbDesc
-	ch <- volumeTypeQuotaGigabytesDesc
+	for key, desc := range volumeLimitsAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *LimitsCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(volumeLimitsAllDescs)...) {
+		return
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
-	// Get quota limits from cinder DB
-	quotaLimits, err := c.queries.GetProjectQuotaLimits(ctx)
+	var quotas *[]dynamic.CinderQuota
+	if !config.PConfig.DynamicQueries {
+		quotaLimits, err := c.queries.GetProjectQuotaLimits(ctx)
+		if err != nil {
+			c.logger.Error("failed to query quota limits", "error", err)
+			return
+		}
+		_quotas := make([]dynamic.CinderQuota, 0, len(quotaLimits))
+		for _, q := range quotaLimits {
+			quota := dynamic.CinderQuota{
+				Resource: q.Resource,
+			}
+			if q.ProjectID.Valid {
+				quota.ProjectID = q.ProjectID.String
+			}
+			if q.HardLimit.Valid {
+				quota.HardLimit = int64(q.HardLimit.Int32)
+			}
+			_quotas = append(_quotas, quota)
+			quotas = &_quotas
+		}
+		c.logger.Debug("All quotas", "size", len(_quotas))
+
+	} else {
+		_quotas, err := dynamic.GetCinderQuotas(config.PConfig.Cinder.ConnectionString, c.projectResolver.AllProjectsIds())
+		if err != nil {
+			c.logger.Error("failed to query quota limits", "error", err)
+			return
+		}
+		c.logger.Debug("Dynamic Cinder Quotas", "size", len(_quotas))
+		quotas = &_quotas
+	}
+
+	// Get quota usages (in_use) from quota_usages table
+	quotaUsages, err := c.queries.GetProjectQuotaUsages(ctx)
 	if err != nil {
-		c.logger.Error("failed to query quota limits", "error", err)
+		c.logger.Error("failed to query quota usages", "error", err)
 		return
 	}
 
@@ -122,10 +175,12 @@ func (c *LimitsCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 
-	// Build per-project quota data from DB
+	// Build per-project quota limits from quotas table
+	projectQuotasSet := map[string]bool{}
 	projectQuotas := make(map[string]*projectQuotaInfo)
-	for _, quota := range quotaLimits {
-		pid := quota.ProjectID.String
+	for _, quota := range *quotas {
+		pid := quota.ProjectID
+		projectQuotasSet[pid] = true
 		if _, ok := projectQuotas[pid]; !ok {
 			projectQuotas[pid] = &projectQuotaInfo{}
 		}
@@ -133,13 +188,27 @@ func (c *LimitsCollector) Collect(ch chan<- prometheus.Metric) {
 
 		switch quota.Resource {
 		case "gigabytes":
-			pq.volumeMaxGB = quota.HardLimit.Int32
-			pq.volumeUsedGB = quota.InUse
+			pq.volumeMaxGB = int32(quota.HardLimit)
 			pq.hasVolume = true
 		case "backup_gigabytes":
-			pq.backupMaxGB = quota.HardLimit.Int32
-			pq.backupUsedGB = quota.InUse
+			pq.backupMaxGB = int32(quota.HardLimit)
 			pq.hasBackup = true
+		}
+	}
+
+	// Overlay usage data from quota_usages table
+	for _, usage := range quotaUsages {
+		pid := usage.ProjectID.String
+		if _, ok := projectQuotas[pid]; !ok {
+			projectQuotas[pid] = &projectQuotaInfo{}
+		}
+		pq := projectQuotas[pid]
+
+		switch usage.Resource.String {
+		case "gigabytes":
+			pq.volumeUsedGB = usage.InUse
+		case "backup_gigabytes":
+			pq.backupUsedGB = usage.InUse
 		}
 	}
 
@@ -147,16 +216,31 @@ func (c *LimitsCollector) Collect(ch chan<- prometheus.Metric) {
 	allProjectIDs := make(map[string]string) // projectID -> projectName
 
 	// Add projects from DB quotas (resolve name via keystone if available)
-	for pid := range projectQuotas {
-		name, _ := c.projectResolver.Resolve(pid)
-		allProjectIDs[pid] = name
+	// Add them only if dynamic queries is disabled, otherwise we solely rely on keystone
+	if !config.PConfig.DynamicQueries {
+		for pid := range projectQuotas {
+			name, _ := c.projectResolver.Resolve(pid)
+			allProjectIDs[pid] = name
+		}
 	}
-
 	// Add projects from keystone that may not have explicit quotas
 	for pid, info := range c.projectResolver.AllProjects() {
-		if _, exists := allProjectIDs[pid]; !exists {
-			allProjectIDs[pid] = info.Name
-		}
+		allProjectIDs[pid] = info.Name
+	}
+
+	c.logger.Debug("stats",
+		"projects", len(allProjectIDs),
+		"volume_types", len(volumeTypes),
+		"quotas", len(*quotas),
+		"quota_usages", len(quotaUsages),
+	)
+
+	quotaLookup := make(map[quotaKey]int32, len(*quotas))
+	for _, q := range *quotas {
+		quotaLookup[quotaKey{
+			ProjectID: q.ProjectID,
+			Resource:  q.Resource,
+		}] = int32(q.HardLimit)
 	}
 
 	// Emit metrics for all projects
@@ -167,67 +251,72 @@ func (c *LimitsCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 
 		// Volume limits
-		volumeMax := int32(cinderDefaultGigabytesQuota)
+		volumeMax := int32(config.PConfig.Cinder.DefaultGigabytesQuotas)
 		if pq.hasVolume {
 			volumeMax = pq.volumeMaxGB
 		}
-		ch <- prometheus.MustNewConstMetric(
-			limitsVolumeMaxGbDesc,
-			prometheus.GaugeValue,
-			float64(volumeMax),
-			projectName,
-			projectID,
-		)
-		ch <- prometheus.MustNewConstMetric(
-			limitsVolumeUsedGbDesc,
-			prometheus.GaugeValue,
-			float64(pq.volumeUsedGB),
-			projectName,
-			projectID,
-		)
+		send(limitsVolumeMaxGbDesc,
+			prometheus.MustNewConstMetric(
+				limitsVolumeMaxGbDesc.Desc,
+				prometheus.GaugeValue,
+				float64(volumeMax),
+				projectName,
+				projectID,
+			))
+
+		send(limitsVolumeUsedGbDesc,
+			prometheus.MustNewConstMetric(
+				limitsVolumeUsedGbDesc.Desc,
+				prometheus.GaugeValue,
+				float64(pq.volumeUsedGB),
+				projectName,
+				projectID,
+			))
 
 		// Backup limits (default 1000, 0 used)
-		backupMax := int32(cinderDefaultGigabytesQuota)
+		backupMax := int32(config.PConfig.Cinder.DefaultGigabytesQuotas)
 		if pq.hasBackup {
 			backupMax = pq.backupMaxGB
 		}
-		ch <- prometheus.MustNewConstMetric(
-			limitsBackupMaxGbDesc,
-			prometheus.GaugeValue,
-			float64(backupMax),
-			projectName,
-			projectID,
-		)
-		ch <- prometheus.MustNewConstMetric(
-			limitsBackupUsedGbDesc,
-			prometheus.GaugeValue,
-			float64(pq.backupUsedGB),
-			projectName,
-			projectID,
-		)
+		send(limitsBackupMaxGbDesc,
+			prometheus.MustNewConstMetric(
+				limitsBackupMaxGbDesc.Desc,
+				prometheus.GaugeValue,
+				float64(backupMax),
+				projectName,
+				projectID,
+			))
+		send(limitsBackupUsedGbDesc,
+			prometheus.MustNewConstMetric(
+				limitsBackupUsedGbDesc.Desc,
+				prometheus.GaugeValue,
+				float64(pq.backupUsedGB),
+				projectName,
+				projectID,
+			))
 
 		// Volume type quota gigabytes (default -1 per type)
 		for _, vt := range volumeTypes {
 			vtName := vt.Name.String
-
 			// Check if there's an explicit per-type quota (e.g., "gigabytes_standard")
 			perTypeResource := "gigabytes_" + vtName
 			perTypeLimit := int32(-1) // default
-			for _, quota := range quotaLimits {
-				if quota.ProjectID.String == projectID && quota.Resource == perTypeResource {
-					perTypeLimit = quota.HardLimit.Int32
-					break
-				}
+			if limit, ok := quotaLookup[quotaKey{
+				ProjectID: projectID,
+				Resource:  perTypeResource,
+			}]; ok {
+				perTypeLimit = limit
 			}
 
-			ch <- prometheus.MustNewConstMetric(
-				volumeTypeQuotaGigabytesDesc,
-				prometheus.GaugeValue,
-				float64(perTypeLimit),
-				projectName,
-				projectID,
-				vtName,
-			)
+			send(volumeTypeQuotaGigabytesDesc,
+				prometheus.MustNewConstMetric(
+					volumeTypeQuotaGigabytesDesc.Desc,
+					prometheus.GaugeValue,
+					float64(perTypeLimit),
+					projectName,
+					projectID,
+					vtName,
+				))
 		}
 	}
 }

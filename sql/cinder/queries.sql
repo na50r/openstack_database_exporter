@@ -22,16 +22,23 @@ WHERE
 SELECT
     q.project_id,
     q.resource,
-    q.hard_limit,
-    COALESCE(qu.in_use, 0) as in_use
+    q.hard_limit
 FROM
     quotas q
-    LEFT JOIN quota_usages qu ON q.project_id = qu.project_id
-        AND q.resource = qu.resource
-        AND qu.deleted = 0
 WHERE
     q.deleted = 0
-    AND q.resource IN ('gigabytes', 'backup_gigabytes');
+    AND (q.resource IN ('gigabytes', 'backup_gigabytes') OR q.resource LIKE 'gigabytes\_%');
+
+-- name: GetProjectQuotaUsages :many
+SELECT
+    qu.project_id,
+    qu.resource,
+    qu.in_use
+FROM
+    quota_usages qu
+WHERE
+    qu.deleted = 0
+    AND qu.resource IN ('gigabytes', 'backup_gigabytes');
 
 -- name: GetAllProjectQuotas :many
 SELECT
@@ -65,7 +72,7 @@ WHERE
     deleted = 0;
 
 -- name: GetAllVolumes :many
-SELECT
+SELECT DISTINCT
     v.id,
     v.display_name as name,
     v.size,
@@ -79,7 +86,7 @@ SELECT
 FROM
     volumes v USE INDEX (volumes_service_uuid_idx)
     LEFT JOIN volume_types vt ON v.volume_type_id = vt.id
-    LEFT JOIN volume_attachment va ON v.id = va.volume_id AND va.deleted = 0
+    LEFT JOIN volume_attachment va ON v.id = va.volume_id AND va.deleted = 0 AND va.attach_status = "attached"
 WHERE
     (v.service_uuid IS NULL OR v.service_uuid IS NOT NULL)
     AND v.deleted = 0;

@@ -6,9 +6,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
 	"github.com/vexxhost/openstack_database_exporter/internal/db/nova"
 	"github.com/vexxhost/openstack_database_exporter/internal/db/nova_api"
 	"github.com/vexxhost/openstack_database_exporter/internal/db/placement"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 // LimitsCollector collects Nova limits metrics using placement as the
@@ -20,7 +22,7 @@ type LimitsCollector struct {
 	novaAPIDB       *nova_api.Queries
 	placementDB     *placement.Queries
 	projectResolver *project.Resolver
-	limitsMetrics   map[string]*prometheus.Desc
+	limitsMetrics   map[string]*util.Metric
 }
 
 // NewLimitsCollector creates a new limits collector
@@ -35,40 +37,46 @@ func NewLimitsCollector(logger *slog.Logger, novaDB *nova.Queries, novaAPIDB *no
 		novaAPIDB:       novaAPIDB,
 		placementDB:     placementDB,
 		projectResolver: projectResolver,
-		limitsMetrics: map[string]*prometheus.Desc{
-			"limits_instances_max": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "limits_instances_max"),
+		limitsMetrics: map[string]*util.Metric{
+			"limits_instances_max": util.NewMetric(
 				"limits_instances_max",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "tenant_id"},
 				nil,
 			),
-			"limits_instances_used": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "limits_instances_used"),
+			"limits_instances_used": util.NewMetric(
 				"limits_instances_used",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "tenant_id"},
 				nil,
 			),
-			"limits_memory_max": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "limits_memory_max"),
+			"limits_memory_max": util.NewMetric(
 				"limits_memory_max",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "tenant_id"},
 				nil,
 			),
-			"limits_memory_used": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "limits_memory_used"),
+			"limits_memory_used": util.NewMetric(
 				"limits_memory_used",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "tenant_id"},
 				nil,
 			),
-			"limits_vcpus_max": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "limits_vcpus_max"),
+			"limits_vcpus_max": util.NewMetric(
 				"limits_vcpus_max",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "tenant_id"},
 				nil,
 			),
-			"limits_vcpus_used": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "limits_vcpus_used"),
+			"limits_vcpus_used": util.NewMetric(
 				"limits_vcpus_used",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "tenant_id"},
 				nil,
 			),
@@ -79,7 +87,7 @@ func NewLimitsCollector(logger *slog.Logger, novaDB *nova.Queries, novaAPIDB *no
 // Describe implements the prometheus.Collector interface
 func (c *LimitsCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, desc := range c.limitsMetrics {
-		ch <- desc
+		ch <- desc.Desc
 	}
 }
 
@@ -89,12 +97,41 @@ func (c *LimitsCollector) Collect(ch chan<- prometheus.Metric) error {
 }
 
 func (c *LimitsCollector) collectLimitsMetrics(ch chan<- prometheus.Metric) error {
+	if isDisabled(util.MapKeys(c.limitsMetrics)...) {
+		return nil
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	// Get quotas (limits) from Nova API DB
 	quotas, err := c.novaAPIDB.GetQuotas(ctx)
 	if err != nil {
 		return err
+	}
+
+	// Get default quota class overrides from DB (class_name = 'default')
+	dbDefaults := make(map[string]float64)
+	quotaClassDefaults, err := c.novaAPIDB.GetQuotaClassDefaults(ctx)
+	if err != nil {
+		c.logger.Error("Failed to get quota class defaults", "error", err)
+	} else {
+		for _, qc := range quotaClassDefaults {
+			if qc.Resource.Valid {
+				dbDefaults[qc.Resource.String] = float64(qc.HardLimit.Int32)
+			}
+		}
+	}
+
+	// Hardcoded Nova defaults (fallback when no DB default exists)
+	hardcodedDefaults := config.PConfig.Nova.GetNovaDefaultLimits()
+
+	// Merge: DB defaults override hardcoded defaults
+	effectiveDefaults := make(map[string]float64)
+	for k, v := range hardcodedDefaults {
+		effectiveDefaults[k] = v
+	}
+	for k, v := range dbDefaults {
+		effectiveDefaults[k] = v
 	}
 
 	// Build limits maps by project and resource
@@ -148,80 +185,75 @@ func (c *LimitsCollector) collectLimitsMetrics(ch chan<- prometheus.Metric) erro
 		c.logger.Warn("Placement database not configured, limits_*_used metrics will be 0")
 	}
 
-	// Collect all project IDs from both sources
-	allProjects := make(map[string]bool)
-	for projectID := range limitsByProject {
-		allProjects[projectID] = true
-	}
-	for projectID := range instanceCountByProject {
-		allProjects[projectID] = true
-	}
-	for projectID := range vcpusUsedByProject {
-		allProjects[projectID] = true
-	}
-	for projectID := range memoryUsedByProject {
-		allProjects[projectID] = true
-	}
+	// Iterate ALL projects from keystone — default quotas apply to every project
+	allProjectInfos := c.projectResolver.AllProjects()
 
-	for projectID := range allProjects {
-		tenantName, domainID := c.projectResolver.Resolve(projectID)
+	for projectID, info := range allProjectInfos {
+		tenantName := info.Name
+		domainID := info.DomainID
 
 		// Instances
-		instancesMax := float64(10) // Default
+		instancesMax := effectiveDefaults["instances"]
 		if projectHasQuota[projectID] != nil && projectHasQuota[projectID]["instances"] {
 			instancesMax = limitsByProject[projectID]["instances"]
 		}
 
-		ch <- prometheus.MustNewConstMetric(
-			c.limitsMetrics["limits_instances_max"],
-			prometheus.GaugeValue,
-			instancesMax,
-			domainID, tenantName, projectID,
-		)
-		ch <- prometheus.MustNewConstMetric(
-			c.limitsMetrics["limits_instances_used"],
-			prometheus.GaugeValue,
-			instanceCountByProject[projectID],
-			domainID, tenantName, projectID,
-		)
+		send(c.limitsMetrics["limits_instances_max"],
+			prometheus.MustNewConstMetric(
+				c.limitsMetrics["limits_instances_max"].Desc,
+				prometheus.GaugeValue,
+				instancesMax,
+				domainID, tenantName, projectID,
+			))
+		send(c.limitsMetrics["limits_instances_used"],
+			prometheus.MustNewConstMetric(
+				c.limitsMetrics["limits_instances_used"].Desc,
+				prometheus.GaugeValue,
+				instanceCountByProject[projectID],
+				domainID, tenantName, projectID,
+			))
 
 		// Memory
-		memoryMax := float64(51200) // Default
+		memoryMax := effectiveDefaults["ram"]
 		if projectHasQuota[projectID] != nil && projectHasQuota[projectID]["ram"] {
 			memoryMax = limitsByProject[projectID]["ram"]
 		}
 
-		ch <- prometheus.MustNewConstMetric(
-			c.limitsMetrics["limits_memory_max"],
-			prometheus.GaugeValue,
-			memoryMax,
-			domainID, tenantName, projectID,
-		)
-		ch <- prometheus.MustNewConstMetric(
-			c.limitsMetrics["limits_memory_used"],
-			prometheus.GaugeValue,
-			memoryUsedByProject[projectID],
-			domainID, tenantName, projectID,
-		)
+		send(c.limitsMetrics["limits_memory_max"],
+			prometheus.MustNewConstMetric(
+				c.limitsMetrics["limits_memory_max"].Desc,
+				prometheus.GaugeValue,
+				memoryMax,
+				domainID, tenantName, projectID,
+			))
+		send(c.limitsMetrics["limits_memory_used"],
+			prometheus.MustNewConstMetric(
+				c.limitsMetrics["limits_memory_used"].Desc,
+				prometheus.GaugeValue,
+				memoryUsedByProject[projectID],
+				domainID, tenantName, projectID,
+			))
 
 		// VCPUs
-		vcpusMax := float64(20) // Default
+		vcpusMax := effectiveDefaults["cores"]
 		if projectHasQuota[projectID] != nil && projectHasQuota[projectID]["cores"] {
 			vcpusMax = limitsByProject[projectID]["cores"]
 		}
 
-		ch <- prometheus.MustNewConstMetric(
-			c.limitsMetrics["limits_vcpus_max"],
-			prometheus.GaugeValue,
-			vcpusMax,
-			domainID, tenantName, projectID,
-		)
-		ch <- prometheus.MustNewConstMetric(
-			c.limitsMetrics["limits_vcpus_used"],
-			prometheus.GaugeValue,
-			vcpusUsedByProject[projectID],
-			domainID, tenantName, projectID,
-		)
+		send(c.limitsMetrics["limits_vcpus_max"],
+			prometheus.MustNewConstMetric(
+				c.limitsMetrics["limits_vcpus_max"].Desc,
+				prometheus.GaugeValue,
+				vcpusMax,
+				domainID, tenantName, projectID,
+			))
+		send(c.limitsMetrics["limits_vcpus_used"],
+			prometheus.MustNewConstMetric(
+				c.limitsMetrics["limits_vcpus_used"].Desc,
+				prometheus.GaugeValue,
+				vcpusUsedByProject[projectID],
+				domainID, tenantName, projectID,
+			))
 	}
 
 	return nil

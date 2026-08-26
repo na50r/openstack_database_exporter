@@ -4,6 +4,8 @@ import (
 	"log/slog"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
 	"github.com/vexxhost/openstack_database_exporter/internal/db"
 	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
@@ -13,7 +15,9 @@ const (
 	Subsystem = "loadbalancer"
 )
 
-func RegisterCollectors(registry *prometheus.Registry, databaseURL string, logger *slog.Logger) {
+var isDisabled = config.PConfig.IsDisabled(Subsystem)
+
+func RegisterCollectors(registry *prometheus.Registry, databaseURL string, logger *slog.Logger, projectResolver *project.Resolver) {
 	if databaseURL == "" {
 		logger.Info("Collector not loaded", "service", "octavia", "reason", "database URL not configured")
 		return
@@ -27,8 +31,8 @@ func RegisterCollectors(registry *prometheus.Registry, databaseURL string, logge
 	}
 
 	registry.MustRegister(NewAmphoraCollector(conn, logger))
-	registry.MustRegister(NewLoadBalancerCollector(conn, logger))
-	registry.MustRegister(NewPoolCollector(conn, logger))
+	registry.MustRegister(NewLoadBalancerCollector(conn, logger, projectResolver))
+	registry.MustRegister(NewPoolCollector(conn, logger, projectResolver))
 
 	logger.Info("Registered collectors", "service", "octavia")
 }

@@ -17,7 +17,8 @@ SELECT
     launched_at,
     terminated_at,
     instance_type_id,
-    deleted
+    deleted,
+    node
 FROM instances
 WHERE deleted = 0;
 
@@ -34,7 +35,8 @@ SELECT
     forced_down,
     version,
     report_count,
-    deleted
+    deleted,
+    created_at
 FROM services
 WHERE deleted = 0
   AND last_seen_up IS NOT NULL
@@ -65,3 +67,22 @@ SELECT
     deleted
 FROM compute_nodes
 WHERE deleted = 0;
+
+-- name: GetPCIDevices :many
+SELECT
+    p.id,
+    p.instance_uuid,
+    p.compute_node_id,
+    p.status,
+    c.hypervisor_hostname,
+    c.host,
+    i.project_id,
+    ie.pci_requests,
+    i.hostname as instance_name,
+    i.instance_type_id,
+    p.product_id,
+    p.vendor_id
+FROM pci_devices p
+LEFT JOIN compute_nodes c on c.id = p.compute_node_id
+LEFT JOIN instances i on i.uuid = p.instance_uuid
+LEFT JOIN instance_extra ie on ie.instance_uuid = p.instance_uuid;

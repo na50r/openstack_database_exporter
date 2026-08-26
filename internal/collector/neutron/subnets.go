@@ -3,19 +3,26 @@ package neutron
 import (
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"log/slog"
+	"math"
+	"math/big"
 	"net/netip"
 	"strconv"
+	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/spf13/cast"
+	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
 	neutrondb "github.com/vexxhost/openstack_database_exporter/internal/db/neutron"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
+	"go4.org/netipx"
 )
 
 var (
-	subnetDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "subnet"),
+	subnetDesc = util.NewMetric(
 		"subnet",
+		Namespace,
+		Subsystem,
 		[]string{
 			"cidr",
 			"dns_nameservers",
@@ -26,53 +33,134 @@ var (
 			"network_id",
 			"tags",
 			"tenant_id",
+			"tenant",
 		},
 		nil,
 	)
 
-	subnetsDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "subnets"),
+	subnetsDesc = util.NewMetric(
 		"subnets",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
 
-	networkIPAvailabilitiesTotalDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "network_ip_availabilities_total"),
+	networkIPAvailabilitiesTotalDesc = util.NewMetric(
 		"network_ip_availabilities_total",
+		Namespace,
+		Subsystem,
 		[]string{
 			"cidr",
 			"ip_version",
 			"network_id",
 			"network_name",
 			"project_id",
+			"project",
 			"subnet_name",
 		},
 		nil,
 	)
 
-	networkIPAvailabilitiesUsedDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "network_ip_availabilities_used"),
+	networkIPAvailabilitiesUsedDesc = util.NewMetric(
 		"network_ip_availabilities_used",
+		Namespace,
+		Subsystem,
 		[]string{
 			"cidr",
 			"ip_version",
 			"network_id",
 			"network_name",
 			"project_id",
+			"project",
 			"subnet_name",
 		},
 		nil,
 	)
+
+	subnetsTotalDesc = util.NewMetric(
+		"subnets_total",
+		Namespace,
+		Subsystem,
+		[]string{
+			"ip_version",
+			"prefix",
+			"prefix_length",
+			"project_id",
+			"project",
+			"subnet_pool_id",
+			"subnet_pool_name",
+		},
+		nil,
+	)
+
+	subnetsFreeDesc = util.NewMetric(
+		"subnets_free",
+		Namespace,
+		Subsystem,
+		[]string{
+			"ip_version",
+			"prefix",
+			"prefix_length",
+			"project_id",
+			"project",
+			"subnet_pool_id",
+			"subnet_pool_name",
+		},
+		nil,
+	)
+
+	subnetsUsedDesc = util.NewMetric(
+		"subnets_used",
+		Namespace,
+		Subsystem,
+		[]string{
+			"ip_version",
+			"prefix",
+			"prefix_length",
+			"project_id",
+			"project",
+			"subnet_pool_id",
+			"subnet_pool_name",
+		},
+		nil,
+	)
+
+	subnetAllDescs = map[string]*util.Metric{
+		subnetDesc.Key:                       subnetDesc,
+		subnetsDesc.Key:                      subnetsDesc,
+		subnetsTotalDesc.Key:                 subnetsTotalDesc,
+		subnetsFreeDesc.Key:                  subnetsFreeDesc,
+		subnetsUsedDesc.Key:                  subnetsUsedDesc,
+		networkIPAvailabilitiesTotalDesc.Key: networkIPAvailabilitiesTotalDesc,
+		networkIPAvailabilitiesUsedDesc.Key:  networkIPAvailabilitiesUsedDesc,
+	}
+
+	subnetPoolAllDescs = map[string]*util.Metric{
+		subnetsTotalDesc.Key: subnetsTotalDesc,
+		subnetsFreeDesc.Key:  subnetsFreeDesc,
+		subnetsUsedDesc.Key:  subnetsUsedDesc,
+	}
+
+	networkAvailDescs = map[string]*util.Metric{
+		networkIPAvailabilitiesTotalDesc.Key: networkIPAvailabilitiesTotalDesc,
+		networkIPAvailabilitiesUsedDesc.Key:  networkIPAvailabilitiesUsedDesc,
+	}
+
+	subnetSpecDescs = map[string]*util.Metric{
+		subnetDesc.Key:  subnetDesc,
+		subnetsDesc.Key: subnetsDesc,
+	}
 )
 
 type SubnetCollector struct {
-	db      *sql.DB
-	queries *neutrondb.Queries
-	logger  *slog.Logger
+	db              *sql.DB
+	queries         *neutrondb.Queries
+	logger          *slog.Logger
+	projectResolver *project.Resolver
 }
 
-func NewSubnetCollector(db *sql.DB, logger *slog.Logger) *SubnetCollector {
+func NewSubnetCollector(db *sql.DB, logger *slog.Logger, projectResolver *project.Resolver) *SubnetCollector {
 	return &SubnetCollector{
 		db:      db,
 		queries: neutrondb.New(db),
@@ -81,24 +169,41 @@ func NewSubnetCollector(db *sql.DB, logger *slog.Logger) *SubnetCollector {
 			"subsystem", Subsystem,
 			"collector", "subnets",
 		),
+		projectResolver: projectResolver,
 	}
 }
 
 func (c *SubnetCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- subnetDesc
-	ch <- subnetsDesc
-	ch <- networkIPAvailabilitiesTotalDesc
-	ch <- networkIPAvailabilitiesUsedDesc
+	for key, desc := range subnetAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *SubnetCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(subnetAllDescs)...) {
+		return
+	}
+
 	ctx := context.Background()
 
-	c.collectSubnets(ctx, ch)
-	c.collectIPAvailabilities(ctx, ch)
+	// Avoid queries
+	if !isDisabled(util.MapKeys(subnetSpecDescs)...) {
+		c.collectSubnets(ctx, ch)
+	}
+
+	if !isDisabled(util.MapKeys(networkAllDescs)...) {
+		c.collectIPAvailabilities(ctx, ch)
+	}
+
+	if !isDisabled(util.MapKeys(subnetPoolAllDescs)...) {
+		c.collectSubnetPools(ctx, ch)
+	}
 }
 
 func (c *SubnetCollector) collectSubnets(ctx context.Context, ch chan<- prometheus.Metric) {
+	send := util.NewSender(ch, c.logger, isDisabled)
 	subnets, err := c.queries.GetSubnets(ctx)
 	if err != nil {
 		c.logger.Error("failed to query subnets", "error", err)
@@ -106,26 +211,30 @@ func (c *SubnetCollector) collectSubnets(ctx context.Context, ch chan<- promethe
 	}
 
 	for _, s := range subnets {
-		ch <- prometheus.MustNewConstMetric(
-			subnetDesc,
-			prometheus.GaugeValue,
-			1,
-			s.Cidr,
-			dbString(s.DnsNameservers),
-			strconv.FormatBool(s.EnableDhcp.Bool),
-			s.GatewayIp.String,
-			s.ID,
-			s.Name.String,
-			s.NetworkID,
-			dbString(s.Tags),
-			s.ProjectID.String,
-		)
+		projectName, _ := c.projectResolver.Resolve(s.ProjectID.String)
+		send(subnetDesc,
+			prometheus.MustNewConstMetric(
+				subnetDesc.Desc,
+				prometheus.GaugeValue,
+				1,
+				s.Cidr,
+				dbString(s.DnsNameservers),
+				strconv.FormatBool(s.EnableDhcp.Bool),
+				s.GatewayIp.String,
+				s.ID,
+				s.Name.String,
+				s.NetworkID,
+				dbString(s.Tags),
+				s.ProjectID.String,
+				projectName,
+			))
 	}
 
-	ch <- prometheus.MustNewConstMetric(subnetsDesc, prometheus.GaugeValue, float64(len(subnets)))
+	send(subnetsDesc, prometheus.MustNewConstMetric(subnetsDesc.Desc, prometheus.GaugeValue, float64(len(subnets))))
 }
 
 func (c *SubnetCollector) collectIPAvailabilities(ctx context.Context, ch chan<- prometheus.Metric) {
+	send := util.NewSender(ch, c.logger, isDisabled)
 	// Collect "used" (allocation counts per subnet)
 	used, err := c.queries.GetNetworkIPAvailabilitiesUsed(ctx)
 	if err != nil {
@@ -134,17 +243,20 @@ func (c *SubnetCollector) collectIPAvailabilities(ctx context.Context, ch chan<-
 	}
 
 	for _, u := range used {
-		ch <- prometheus.MustNewConstMetric(
-			networkIPAvailabilitiesUsedDesc,
-			prometheus.GaugeValue,
-			float64(u.AllocationCount),
-			u.Cidr,
-			strconv.Itoa(int(u.IpVersion)),
-			u.NetworkID.String,
-			u.NetworkName.String,
-			u.ProjectID.String,
-			u.SubnetName.String,
-		)
+		projectName, _ := c.projectResolver.Resolve(u.ProjectID.String)
+		send(networkIPAvailabilitiesUsedDesc,
+			prometheus.MustNewConstMetric(
+				networkIPAvailabilitiesUsedDesc.Desc,
+				prometheus.GaugeValue,
+				float64(u.AllocationCount),
+				u.Cidr,
+				strconv.Itoa(int(u.IpVersion)),
+				u.NetworkID.String,
+				u.NetworkName.String,
+				u.ProjectID.String,
+				projectName,
+				u.SubnetName.String,
+			))
 	}
 
 	// Collect "total" (sum of allocation pool ranges per subnet)
@@ -162,7 +274,7 @@ func (c *SubnetCollector) collectIPAvailabilities(ctx context.Context, ch chan<-
 		networkName string
 		projectID   string
 		subnetName  string
-		totalIPs    int64
+		totalIPs    float64
 	}
 
 	subnetTotals := make(map[string]*subnetInfo) // keyed by subnet_id
@@ -186,22 +298,26 @@ func (c *SubnetCollector) collectIPAvailabilities(ctx context.Context, ch chan<-
 	}
 
 	for _, si := range subnetTotals {
-		ch <- prometheus.MustNewConstMetric(
-			networkIPAvailabilitiesTotalDesc,
-			prometheus.GaugeValue,
-			float64(si.totalIPs),
-			si.cidr,
-			strconv.Itoa(int(si.ipVersion)),
-			si.networkID,
-			si.networkName,
-			si.projectID,
-			si.subnetName,
-		)
+		projectName, _ := c.projectResolver.Resolve(si.projectID)
+		send(networkIPAvailabilitiesTotalDesc,
+			prometheus.MustNewConstMetric(
+				networkIPAvailabilitiesTotalDesc.Desc,
+				prometheus.GaugeValue,
+				si.totalIPs,
+				si.cidr,
+				strconv.Itoa(int(si.ipVersion)),
+				si.networkID,
+				si.networkName,
+				si.projectID,
+				projectName,
+				si.subnetName,
+			))
 	}
 }
 
 // ipRangeSize returns the number of IPs in the range [firstIP, lastIP] inclusive.
-func ipRangeSize(firstIP, lastIP string) int64 {
+// Uses math/big.Int internally to handle large IPv6 ranges without overflow.
+func ipRangeSize(firstIP, lastIP string) float64 {
 	first, err := netip.ParseAddr(firstIP)
 	if err != nil {
 		return 0
@@ -214,25 +330,165 @@ func ipRangeSize(firstIP, lastIP string) int64 {
 	if first.Is4() && last.Is4() {
 		f := first.As4()
 		l := last.As4()
-		fInt := binary.BigEndian.Uint32(f[:])
-		lInt := binary.BigEndian.Uint32(l[:])
-		return int64(lInt-fInt) + 1
+		fInt := new(big.Int).SetBytes(f[:])
+		lInt := new(big.Int).SetBytes(l[:])
+		diff := new(big.Int).Sub(lInt, fInt)
+		if diff.Sign() < 0 {
+			return 0
+		}
+		diff.Add(diff, big.NewInt(1))
+		v, _ := diff.Float64()
+		return v
 	}
 
-	// IPv6: convert 16-byte addresses to uint128 and subtract
 	if first.Is6() && last.Is6() {
 		f := first.As16()
 		l := last.As16()
-		fHi := binary.BigEndian.Uint64(f[:8])
-		fLo := binary.BigEndian.Uint64(f[8:])
-		lHi := binary.BigEndian.Uint64(l[:8])
-		lLo := binary.BigEndian.Uint64(l[8:])
-
-		// Simple case: if high 64 bits are the same, just subtract low parts
-		if fHi == lHi {
-			return int64(lLo-fLo) + 1
+		fInt := new(big.Int).SetBytes(f[:])
+		lInt := new(big.Int).SetBytes(l[:])
+		diff := new(big.Int).Sub(lInt, fInt)
+		if diff.Sign() < 0 {
+			return 0
 		}
+		diff.Add(diff, big.NewInt(1))
+		v, _ := diff.Float64()
+		return v
 	}
 
 	return 0
+}
+
+// subnetpoolWithSubnets associates a subnet pool with the subnets allocated from it.
+type subnetpoolWithSubnets struct {
+	subnetPool *neutrondb.GetSubnetPoolsRow
+	subnets    []netip.Prefix
+}
+
+// getPrefixes returns the CIDR prefixes configured for this subnet pool.
+func (s *subnetpoolWithSubnets) getPrefixes() []string {
+	prefixesStr := cast.ToString(s.subnetPool.Prefixes)
+	if prefixesStr == "" {
+		return nil
+	}
+	return strings.Split(prefixesStr, ",")
+}
+
+// subnetpoolsWithSubnets groups subnets by their subnet pool.
+func subnetpoolsWithSubnets(pools []neutrondb.GetSubnetPoolsRow, subnets []neutrondb.GetSubnetsRow) ([]subnetpoolWithSubnets, error) {
+	subnetPrefixes := make(map[string][]netip.Prefix)
+	for _, subnet := range subnets {
+		if subnet.SubnetpoolID.String != "" {
+			subnetPrefix, err := netip.ParsePrefix(subnet.Cidr)
+			if err != nil {
+				return nil, err
+			}
+			subnetPrefixes[subnet.SubnetpoolID.String] = append(subnetPrefixes[subnet.SubnetpoolID.String], subnetPrefix)
+		}
+	}
+
+	result := make([]subnetpoolWithSubnets, len(pools))
+	for i, pool := range pools {
+		result[i] = subnetpoolWithSubnets{&pools[i], subnetPrefixes[pool.ID]}
+	}
+	return result, nil
+}
+
+// calculateFreeSubnets counts how many CIDRs of the given prefixLength fit in
+// poolPrefix after removing subnetsInPool.
+func calculateFreeSubnets(poolPrefix *netip.Prefix, subnetsInPool []netip.Prefix, prefixLength int) (float64, error) {
+	builder := netipx.IPSetBuilder{}
+	builder.AddPrefix(*poolPrefix)
+
+	for _, subnet := range subnetsInPool {
+		builder.RemovePrefix(subnet)
+	}
+
+	ipset, err := builder.IPSet()
+	if err != nil {
+		return 0, err
+	}
+
+	count := 0.0
+	for _, prefix := range ipset.Prefixes() {
+		if int(prefix.Bits()) > prefixLength {
+			continue
+		}
+		count += math.Pow(2, float64(prefixLength-int(prefix.Bits())))
+	}
+	return count, nil
+}
+
+// calculateUsedSubnets counts how many of the given subnets overlap with
+// ipPrefix and have exactly the specified prefixLength.
+func calculateUsedSubnets(subnets []netip.Prefix, ipPrefix netip.Prefix, prefixLength int) float64 {
+	result := make(map[int]int)
+	for _, subnet := range subnets {
+		if !ipPrefix.Overlaps(subnet) {
+			continue
+		}
+		result[int(subnet.Bits())]++
+	}
+	return float64(result[prefixLength])
+}
+
+func (c *SubnetCollector) collectSubnetPools(ctx context.Context, ch chan<- prometheus.Metric) {
+	send := util.NewSender(ch, c.logger, isDisabled)
+	subnets, err := c.queries.GetSubnets(ctx)
+	if err != nil {
+		c.logger.Error("failed to query subnets for subnet pools", "error", err)
+		return
+	}
+
+	pools, err := c.queries.GetSubnetPools(ctx)
+	if err != nil {
+		c.logger.Error("failed to query subnet pools", "error", err)
+		return
+	}
+
+	poolsWithSubnets, err := subnetpoolsWithSubnets(pools, subnets)
+	if err != nil {
+		c.logger.Error("failed to associate subnets with pools", "error", err)
+		return
+	}
+
+	for _, sp := range poolsWithSubnets {
+		projectName, _ := c.projectResolver.Resolve(sp.subnetPool.ProjectID.String)
+		prefixes := sp.getPrefixes()
+		for _, prefix := range prefixes {
+			p, err := netip.ParsePrefix(prefix)
+			if err != nil {
+				c.logger.Error("failed to parse prefix", "prefix", prefix, "error", err)
+				continue
+			}
+
+			for prefixLen := sp.subnetPool.MinPrefixlen; prefixLen <= sp.subnetPool.MaxPrefixlen; prefixLen++ {
+				if prefixLen < int32(p.Bits()) {
+					continue
+				}
+
+				labels := []string{
+					cast.ToString(sp.subnetPool.IpVersion),
+					prefix,
+					cast.ToString(prefixLen),
+					sp.subnetPool.ProjectID.String,
+					projectName,
+					sp.subnetPool.ID,
+					sp.subnetPool.Name.String,
+				}
+
+				totalSubnets := math.Pow(2, float64(prefixLen-int32(p.Bits())))
+				send(subnetsTotalDesc, prometheus.MustNewConstMetric(subnetsTotalDesc.Desc, prometheus.GaugeValue, totalSubnets, labels...))
+
+				freeSubnets, err := calculateFreeSubnets(&p, sp.subnets, int(prefixLen))
+				if err != nil {
+					c.logger.Error("failed to calculate free subnets", "error", err)
+					continue
+				}
+				send(subnetsFreeDesc, prometheus.MustNewConstMetric(subnetsFreeDesc.Desc, prometheus.GaugeValue, freeSubnets, labels...))
+
+				usedSubnets := calculateUsedSubnets(sp.subnets, p, int(prefixLen))
+				send(subnetsUsedDesc, prometheus.MustNewConstMetric(subnetsUsedDesc.Desc, prometheus.GaugeValue, usedSubnets, labels...))
+			}
+		}
+	}
 }

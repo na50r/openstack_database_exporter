@@ -8,12 +8,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	neutrondb "github.com/vexxhost/openstack_database_exporter/internal/db/neutron"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	portDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "port"),
+	portDesc = util.NewMetric(
 		"port",
+		Namespace,
+		Subsystem,
 		[]string{
 			"admin_state_up",
 			"binding_vif_type",
@@ -27,26 +29,36 @@ var (
 		nil,
 	)
 
-	portsDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "ports"),
+	portsDesc = util.NewMetric(
 		"ports",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
 
-	portsLBNotActiveDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "ports_lb_not_active"),
+	portsLBNotActiveDesc = util.NewMetric(
 		"ports_lb_not_active",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
 
-	portsNoIPsDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "ports_no_ips"),
+	portsNoIPsDesc = util.NewMetric(
 		"ports_no_ips",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
+
+	portAllDescs = map[string]*util.Metric{
+		portDesc.Key:             portDesc,
+		portsDesc.Key:            portsDesc,
+		portsLBNotActiveDesc.Key: portsLBNotActiveDesc,
+		portsNoIPsDesc.Key:       portsNoIPsDesc,
+	}
 )
 
 type PortCollector struct {
@@ -68,14 +80,19 @@ func NewPortCollector(db *sql.DB, logger *slog.Logger) *PortCollector {
 }
 
 func (c *PortCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- portDesc
-	ch <- portsDesc
-	ch <- portsLBNotActiveDesc
-	ch <- portsNoIPsDesc
+	for key, desc := range portAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *PortCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(portAllDescs)...) {
+		return
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	ports, err := c.queries.GetPorts(ctx)
 	if err != nil {
@@ -88,19 +105,20 @@ func (c *PortCollector) Collect(ch chan<- prometheus.Metric) {
 	for _, p := range ports {
 		fixedIPs := dbString(p.FixedIps)
 
-		ch <- prometheus.MustNewConstMetric(
-			portDesc,
-			prometheus.GaugeValue,
-			1,
-			strconv.FormatBool(p.AdminStateUp),
-			p.BindingVifType.String,
-			p.DeviceOwner,
-			fixedIPs,
-			p.MacAddress,
-			p.NetworkID,
-			p.Status,
-			p.ID,
-		)
+		send(portDesc,
+			prometheus.MustNewConstMetric(
+				portDesc.Desc,
+				prometheus.GaugeValue,
+				1,
+				strconv.FormatBool(p.AdminStateUp),
+				p.BindingVifType.String,
+				p.DeviceOwner,
+				fixedIPs,
+				p.MacAddress,
+				p.NetworkID,
+				p.Status,
+				p.ID,
+			))
 
 		if p.DeviceOwner == "neutron:LOADBALANCERV2" && p.Status != "ACTIVE" {
 			lbNotActive++
@@ -110,7 +128,7 @@ func (c *PortCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 
-	ch <- prometheus.MustNewConstMetric(portsDesc, prometheus.GaugeValue, float64(len(ports)))
-	ch <- prometheus.MustNewConstMetric(portsLBNotActiveDesc, prometheus.GaugeValue, float64(lbNotActive))
-	ch <- prometheus.MustNewConstMetric(portsNoIPsDesc, prometheus.GaugeValue, float64(noIPs))
+	send(portsDesc, prometheus.MustNewConstMetric(portsDesc.Desc, prometheus.GaugeValue, float64(len(ports))))
+	send(portsLBNotActiveDesc, prometheus.MustNewConstMetric(portsLBNotActiveDesc.Desc, prometheus.GaugeValue, float64(lbNotActive)))
+	send(portsNoIPsDesc, prometheus.MustNewConstMetric(portsNoIPsDesc.Desc, prometheus.GaugeValue, float64(noIPs)))
 }

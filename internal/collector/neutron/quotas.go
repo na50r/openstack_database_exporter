@@ -7,21 +7,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
 	neutrondb "github.com/vexxhost/openstack_database_exporter/internal/db/neutron"
+	"github.com/vexxhost/openstack_database_exporter/internal/dynamic"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
-
-// Neutron default quota values per resource type.
-var neutronDefaultQuotas = map[string]int32{
-	"floatingip":          50,
-	"network":             100,
-	"port":                500,
-	"rbac_policy":         10,
-	"router":              10,
-	"security_group":      10,
-	"security_group_rule": 100,
-	"subnet":              100,
-	"subnetpool":          -1,
-}
 
 // quotaResources is the ordered list of resource types to emit.
 var quotaResources = []string{
@@ -36,14 +26,15 @@ var quotaResources = []string{
 	"subnetpool",
 }
 
-var quotaDescs map[string]*prometheus.Desc
+var quotaAllDescs map[string]*util.Metric
 
 func init() {
-	quotaDescs = make(map[string]*prometheus.Desc, len(quotaResources))
+	quotaAllDescs = make(map[string]*util.Metric, len(quotaResources))
 	for _, r := range quotaResources {
-		quotaDescs[r] = prometheus.NewDesc(
-			prometheus.BuildFQName(Namespace, Subsystem, "quota_"+r),
+		quotaAllDescs[r] = util.NewMetric(
 			"quota_"+r,
+			Namespace,
+			Subsystem,
 			[]string{"tenant", "type"},
 			nil,
 		)
@@ -71,19 +62,52 @@ func NewQuotaCollector(db *sql.DB, logger *slog.Logger, projectResolver *project
 }
 
 func (c *QuotaCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range quotaDescs {
-		ch <- desc
+	for key, desc := range quotaAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
 	}
 }
 
 func (c *QuotaCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(quotaAllDescs)...) {
+		return
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	// Get explicit quota limits from DB
-	quotaLimits, err := c.queries.GetQuotas(ctx)
-	if err != nil {
-		c.logger.Error("failed to query quotas", "error", err)
-		return
+
+	var quotas *[]dynamic.NeutronQuota
+	if !config.PConfig.DynamicQueries {
+		quotaLimits, err := c.queries.GetQuotas(ctx)
+		if err != nil {
+			c.logger.Error("failed to query quotas", "error", err)
+			return
+		}
+		_quotas := make([]dynamic.NeutronQuota, 0, len(quotaLimits))
+		for _, q := range quotaLimits {
+			quota := dynamic.NeutronQuota{}
+			if q.ProjectID.Valid {
+				quota.ProjectID = q.ProjectID.String
+			}
+			if q.Limit.Valid {
+				quota.Limit = q.Limit.Int32
+			}
+			if q.Resource.Valid {
+				quota.Resource = q.Resource.String
+			}
+			_quotas = append(_quotas, quota)
+			quotas = &_quotas
+		} 
+	} else {
+		_quotas, err := dynamic.GetNeutronQuotas(config.PConfig.Neutron.ConnectionString, c.projectResolver.AllProjectsIds())
+		if err != nil {
+			c.logger.Error("failed to quoery quotas", "error", err)
+			return
+		}
+		c.logger.Debug("Dynmic Neutron Quotas", "size", len(_quotas))
+		quotas = &_quotas
 	}
 
 	// Get resource counts per project
@@ -95,12 +119,12 @@ func (c *QuotaCollector) Collect(ch chan<- prometheus.Metric) {
 
 	// Build per-project quota limit map: project_id -> resource -> limit
 	projectLimits := make(map[string]map[string]int32)
-	for _, q := range quotaLimits {
-		pid := q.ProjectID.String
+	for _, q := range *quotas {
+		pid := q.ProjectID
 		if _, ok := projectLimits[pid]; !ok {
 			projectLimits[pid] = make(map[string]int32)
 		}
-		projectLimits[pid][q.Resource.String] = q.Limit.Int32
+		projectLimits[pid][q.Resource] = q.Limit
 	}
 
 	// Build per-project resource usage map: project_id -> resource -> count
@@ -128,12 +152,13 @@ func (c *QuotaCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 
 	// Emit metrics for all projects
+	neutronDefaultQuotas := config.PConfig.Neutron.GetNeutronDefaultQuotas()
 	for projectID, projectName := range allProjectIDs {
 		limits := projectLimits[projectID]
 		usage := projectUsage[projectID]
 
 		for _, resource := range quotaResources {
-			desc := quotaDescs[resource]
+			desc := quotaAllDescs[resource]
 
 			// Limit: explicit override or default
 			limit := neutronDefaultQuotas[resource]
@@ -147,9 +172,9 @@ func (c *QuotaCollector) Collect(ch chan<- prometheus.Metric) {
 				used = usage[resource]
 			}
 
-			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(limit), projectName, "limit")
-			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, 0, projectName, "reserved")
-			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(used), projectName, "used")
+			send(desc, prometheus.MustNewConstMetric(desc.Desc, prometheus.GaugeValue, float64(limit), projectName, "limit"))
+			send(desc, prometheus.MustNewConstMetric(desc.Desc, prometheus.GaugeValue, 0, projectName, "reserved"))
+			send(desc, prometheus.MustNewConstMetric(desc.Desc, prometheus.GaugeValue, float64(used), projectName, "used"))
 		}
 	}
 }

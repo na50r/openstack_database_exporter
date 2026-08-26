@@ -10,12 +10,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cast"
 	neutrondb "github.com/vexxhost/openstack_database_exporter/internal/db/neutron"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	haRouterAgentPortBindingDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "l3_agent_of_router"),
+	haRouterAgentPortBindingDesc = util.NewMetric(
 		"l3_agent_of_router",
+		Namespace,
+		Subsystem,
 		[]string{
 			"router_id",
 			"l3_agent_id",
@@ -24,13 +26,6 @@ var (
 			"agent_admin_up",
 			"agent_host",
 		},
-		nil,
-	)
-
-	neutronUpDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "up"),
-		"up",
-		nil,
 		nil,
 	)
 )
@@ -54,8 +49,9 @@ func NewHARouterAgentPortBindingCollector(db *sql.DB, logger *slog.Logger) *HARo
 }
 
 func (c *HARouterAgentPortBindingCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- haRouterAgentPortBindingDesc
-	ch <- neutronUpDesc
+	if !isDisabled(haRouterAgentPortBindingDesc.Key) {
+		ch <- haRouterAgentPortBindingDesc.Desc
+	}
 }
 
 func (c *HARouterAgentPortBindingCollector) Collect(ch chan<- prometheus.Metric) {
@@ -63,8 +59,6 @@ func (c *HARouterAgentPortBindingCollector) Collect(ch chan<- prometheus.Metric)
 
 	bindings, err := c.queries.GetHARouterAgentPortBindingsWithAgents(ctx)
 	if err != nil {
-		ch <- prometheus.MustNewConstMetric(neutronUpDesc, prometheus.GaugeValue, 0)
-
 		c.logger.Error("failed to query", "error", err)
 		return
 	}
@@ -77,7 +71,7 @@ func (c *HARouterAgentPortBindingCollector) Collect(ch chan<- prometheus.Metric)
 		alive := time.Since(binding.AgentHeartbeatTimestamp.Time).Seconds() < 75
 
 		ch <- prometheus.MustNewConstMetric(
-			haRouterAgentPortBindingDesc,
+			haRouterAgentPortBindingDesc.Desc,
 			prometheus.GaugeValue,
 			cast.ToFloat64(alive),
 			binding.RouterID,
@@ -88,6 +82,4 @@ func (c *HARouterAgentPortBindingCollector) Collect(ch chan<- prometheus.Metric)
 			binding.AgentHost.String,
 		)
 	}
-
-	ch <- prometheus.MustNewConstMetric(neutronUpDesc, prometheus.GaugeValue, 1)
 }

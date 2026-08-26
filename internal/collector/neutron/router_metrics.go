@@ -7,46 +7,59 @@ import (
 	"strconv"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
 	neutrondb "github.com/vexxhost/openstack_database_exporter/internal/db/neutron"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	routerDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "router"),
+	routerDesc = util.NewMetric(
 		"router",
+		Namespace,
+		Subsystem,
 		[]string{
 			"admin_state_up",
 			"external_network_id",
 			"id",
 			"name",
 			"project_id",
+			"project",
 			"status",
 		},
 		nil,
 	)
 
-	routersDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "routers"),
+	routersDesc = util.NewMetric(
 		"routers",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
 
-	routersNotActiveDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "routers_not_active"),
+	routersNotActiveDesc = util.NewMetric(
 		"routers_not_active",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
+
+	routerAllDescs = map[string]*util.Metric{
+		routerDesc.Key : routerDesc,
+		routersDesc.Key : routersDesc,
+		routersNotActiveDesc.Key : routersNotActiveDesc,
+	}
 )
 
 type RouterCollector struct {
-	db      *sql.DB
-	queries *neutrondb.Queries
-	logger  *slog.Logger
+	db              *sql.DB
+	queries         *neutrondb.Queries
+	logger          *slog.Logger
+	projectResolver *project.Resolver
 }
 
-func NewRouterCollector(db *sql.DB, logger *slog.Logger) *RouterCollector {
+func NewRouterCollector(db *sql.DB, logger *slog.Logger, projectResolver *project.Resolver) *RouterCollector {
 	return &RouterCollector{
 		db:      db,
 		queries: neutrondb.New(db),
@@ -55,17 +68,25 @@ func NewRouterCollector(db *sql.DB, logger *slog.Logger) *RouterCollector {
 			"subsystem", Subsystem,
 			"collector", "routers",
 		),
+		projectResolver: projectResolver,
 	}
 }
 
 func (c *RouterCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- routerDesc
-	ch <- routersDesc
-	ch <- routersNotActiveDesc
+	for key, desc := range routerAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *RouterCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(routerAllDescs)...) {
+		return
+	}
+
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	routers, err := c.queries.GetRouters(ctx)
 	if err != nil {
@@ -75,8 +96,10 @@ func (c *RouterCollector) Collect(ch chan<- prometheus.Metric) {
 
 	notActive := 0
 	for _, r := range routers {
-		ch <- prometheus.MustNewConstMetric(
-			routerDesc,
+		projectName, _ := c.projectResolver.Resolve(r.ProjectID.String)
+		send(routerDesc,
+			prometheus.MustNewConstMetric(
+			routerDesc.Desc,
 			prometheus.GaugeValue,
 			1,
 			strconv.FormatBool(r.AdminStateUp.Bool),
@@ -84,14 +107,15 @@ func (c *RouterCollector) Collect(ch chan<- prometheus.Metric) {
 			r.ID,
 			r.Name.String,
 			r.ProjectID.String,
+			projectName,
 			r.Status.String,
-		)
+		))
 
 		if r.Status.String != "ACTIVE" {
 			notActive++
 		}
 	}
 
-	ch <- prometheus.MustNewConstMetric(routersDesc, prometheus.GaugeValue, float64(len(routers)))
-	ch <- prometheus.MustNewConstMetric(routersNotActiveDesc, prometheus.GaugeValue, float64(notActive))
+	send(routersDesc, prometheus.MustNewConstMetric(routersDesc.Desc, prometheus.GaugeValue, float64(len(routers))))
+	send(routersNotActiveDesc, prometheus.MustNewConstMetric(routersNotActiveDesc.Desc, prometheus.GaugeValue, float64(notActive)))
 }

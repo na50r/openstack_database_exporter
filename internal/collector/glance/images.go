@@ -6,35 +6,42 @@ import (
 	"log/slog"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
 	glancedb "github.com/vexxhost/openstack_database_exporter/internal/db/glance"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	imagesUpDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "up"),
+	imagesUpDesc = util.NewMetric(
 		"up",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
 
-	imagesBytesDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "image_bytes"),
+	imagesBytesDesc = util.NewMetric(
 		"image_bytes",
+		Namespace,
+		Subsystem,
 		[]string{
 			"id",
 			"name",
 			"tenant_id",
+			"tenant",
 		},
 		nil,
 	)
 
-	imageCreatedAtDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "image_created_at"),
+	imageCreatedAtDesc = util.NewMetric(
 		"image_created_at",
+		Namespace,
+		Subsystem,
 		[]string{
 			"id",
 			"name",
 			"tenant_id",
+			"tenant",
 			"visibility",
 			"hidden",
 			"status",
@@ -42,21 +49,32 @@ var (
 		nil,
 	)
 
-	imagesDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "images"),
+	imagesDesc = util.NewMetric(
 		"images",
-		nil,
+		Namespace,
+		Subsystem,
+		[]string{
+			"hidden",
+		},
 		nil,
 	)
+
+	imageDescs = map[string]*util.Metric{
+		imagesUpDesc.Key:       imagesUpDesc,
+		imageCreatedAtDesc.Key: imageCreatedAtDesc,
+		imagesDesc.Key:         imagesDesc,
+		imagesBytesDesc.Key:    imagesBytesDesc,
+	}
 )
 
 type ImagesCollector struct {
-	db      *sql.DB
-	queries *glancedb.Queries
-	logger  *slog.Logger
+	db              *sql.DB
+	queries         *glancedb.Queries
+	logger          *slog.Logger
+	projectResolver *project.Resolver
 }
 
-func NewImagesCollector(db *sql.DB, logger *slog.Logger) *ImagesCollector {
+func NewImagesCollector(db *sql.DB, logger *slog.Logger, projectResolver *project.Resolver) *ImagesCollector {
 	return &ImagesCollector{
 		db:      db,
 		queries: glancedb.New(db),
@@ -65,66 +83,86 @@ func NewImagesCollector(db *sql.DB, logger *slog.Logger) *ImagesCollector {
 			"subsystem", Subsystem,
 			"collector", "images",
 		),
+		projectResolver: projectResolver,
 	}
 }
 
 func (c *ImagesCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- imagesUpDesc
-	ch <- imagesBytesDesc
-	ch <- imageCreatedAtDesc
-	ch <- imagesDesc
+	for key, desc := range imageDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *ImagesCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx := context.Background()
+	if isDisabled(util.MapKeys(imageDescs)...) {
+		return
+	}
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	images, err := c.queries.GetAllImages(ctx)
 	if err != nil {
-		ch <- prometheus.MustNewConstMetric(imagesUpDesc, prometheus.GaugeValue, 0)
-
+		send(imagesUpDesc, prometheus.MustNewConstMetric(imagesUpDesc.Desc, prometheus.GaugeValue, 0))
 		c.logger.Error("failed to query", "error", err)
 		return
 	}
 
+	hiddenCount := 0
 	for _, image := range images {
 		sizeBytes := float64(0)
 		if image.Size.Valid {
 			sizeBytes = float64(image.Size.Int64)
 		}
 
-		ch <- prometheus.MustNewConstMetric(
-			imagesBytesDesc,
+		projectName, _ := c.projectResolver.Resolve(image.Owner.String)
+
+		send(imagesBytesDesc, prometheus.MustNewConstMetric(
+			imagesBytesDesc.Desc,
 			prometheus.GaugeValue,
 			sizeBytes,
 			image.ID,
 			image.Name.String,
 			image.Owner.String,
-		)
+			projectName,
+		))
 
 		// Convert boolean to string for hidden label
 		hiddenStr := "false"
 		if image.OsHidden {
 			hiddenStr = "true"
+			hiddenCount += 1
 		}
 
-		ch <- prometheus.MustNewConstMetric(
-			imageCreatedAtDesc,
+		send(imageCreatedAtDesc, prometheus.MustNewConstMetric(
+			imageCreatedAtDesc.Desc,
 			prometheus.GaugeValue,
 			float64(image.CreatedAt.Unix()),
 			image.ID,
 			image.Name.String,
 			image.Owner.String,
+			projectName,
 			string(image.Visibility),
 			hiddenStr,
 			string(image.Status),
-		)
+		))
 	}
 
-	ch <- prometheus.MustNewConstMetric(
-		imagesDesc,
+	send(imagesDesc, prometheus.MustNewConstMetric(
+		imagesDesc.Desc,
 		prometheus.GaugeValue,
-		float64(len(images)),
-	)
+		float64(len(images))-float64(hiddenCount),
+		"false",
+	))
 
-	ch <- prometheus.MustNewConstMetric(imagesUpDesc, prometheus.GaugeValue, 1)
+	send(imagesDesc, prometheus.MustNewConstMetric(
+		imagesDesc.Desc,
+		prometheus.GaugeValue,
+		float64(hiddenCount),
+		"true",
+	))
+
+	send(imagesUpDesc, prometheus.MustNewConstMetric(imagesUpDesc.Desc, prometheus.GaugeValue, 1))
+
 }

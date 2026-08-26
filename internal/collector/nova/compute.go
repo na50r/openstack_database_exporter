@@ -9,12 +9,14 @@ import (
 	novadb "github.com/vexxhost/openstack_database_exporter/internal/db/nova"
 	novaapidb "github.com/vexxhost/openstack_database_exporter/internal/db/nova_api"
 	placementdb "github.com/vexxhost/openstack_database_exporter/internal/db/placement"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	novaUpDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "up"),
+	novaUpDesc = util.NewMetric(
 		"up",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
@@ -24,12 +26,13 @@ type ComputeCollector struct {
 	novaDB                *sql.DB
 	novaApiDB             *sql.DB
 	logger                *slog.Logger
-	servicesCollector      *ServicesCollector
-	flavorsCollector       *FlavorsCollector
-	quotasCollector        *QuotasCollector
-	limitsCollector        *LimitsCollector
-	computeNodesCollector  *ComputeNodesCollector
-	serverCollector        *ServerCollector
+	servicesCollector     *ServicesCollector
+	flavorsCollector      *FlavorsCollector
+	quotasCollector       *QuotasCollector
+	limitsCollector       *LimitsCollector
+	computeNodesCollector *ComputeNodesCollector
+	serverCollector       *ServerCollector
+	pciDeviceCollector    *PCIDeviceCollector
 }
 
 func NewComputeCollector(novaDB, novaApiDB *sql.DB, placementDB *placementdb.Queries, projectResolver *project.Resolver, logger *slog.Logger) *ComputeCollector {
@@ -40,23 +43,27 @@ func NewComputeCollector(novaDB, novaApiDB *sql.DB, placementDB *placementdb.Que
 		novaDB:                novaDB,
 		novaApiDB:             novaApiDB,
 		logger:                logger,
-		servicesCollector:      NewServicesCollector(logger, novaQueries, novaApiQueries),
-		flavorsCollector:       NewFlavorsCollector(logger, novaQueries, novaApiQueries),
-		quotasCollector:        NewQuotasCollector(logger, novaQueries, novaApiQueries, placementDB, projectResolver),
-		limitsCollector:        NewLimitsCollector(logger, novaQueries, novaApiQueries, placementDB, projectResolver),
-		computeNodesCollector:  NewComputeNodesCollector(logger, novaQueries, novaApiQueries),
-		serverCollector:        NewServerCollector(logger, novaQueries, novaApiQueries),
+		servicesCollector:     NewServicesCollector(logger, novaQueries, novaApiQueries),
+		flavorsCollector:      NewFlavorsCollector(logger, novaQueries, novaApiQueries),
+		quotasCollector:       NewQuotasCollector(logger, novaQueries, novaApiQueries, placementDB, projectResolver),
+		limitsCollector:       NewLimitsCollector(logger, novaQueries, novaApiQueries, placementDB, projectResolver),
+		computeNodesCollector: NewComputeNodesCollector(logger, novaQueries, novaApiQueries),
+		serverCollector:       NewServerCollector(logger, novaQueries, novaApiQueries, projectResolver),
+		pciDeviceCollector:    NewPCIDeviceCollector(logger, novaQueries, novaApiQueries, projectResolver),
 	}
 }
 
 func (c *ComputeCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- novaUpDesc
+	if !isDisabled(novaUpDesc.Key) {
+		ch <- novaUpDesc.Desc
+	}
 	c.servicesCollector.Describe(ch)
 	c.flavorsCollector.Describe(ch)
 	c.quotasCollector.Describe(ch)
 	c.limitsCollector.Describe(ch)
 	c.computeNodesCollector.Describe(ch)
 	c.serverCollector.Describe(ch)
+	c.pciDeviceCollector.Describe(ch)
 }
 
 func (c *ComputeCollector) Collect(ch chan<- prometheus.Metric) {
@@ -94,14 +101,20 @@ func (c *ComputeCollector) Collect(ch chan<- prometheus.Metric) {
 		hasError = true
 	}
 
+	if err := c.pciDeviceCollector.Collect(ch); err != nil {
+		c.logger.Error("PCI device collector failed", "error", err)
+		hasError = true
+	}
+
 	// Emit single up metric based on overall success/failure
 	upValue := float64(1)
 	if hasError {
 		upValue = 0
 	}
-	ch <- prometheus.MustNewConstMetric(
-		novaUpDesc,
+	send := util.NewSender(ch, c.logger, isDisabled)
+	send(novaUpDesc, prometheus.MustNewConstMetric(
+		novaUpDesc.Desc,
 		prometheus.GaugeValue,
 		upValue,
-	)
+	))
 }

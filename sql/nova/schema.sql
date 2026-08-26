@@ -128,3 +128,51 @@ CREATE TABLE IF NOT EXISTS
         UNIQUE KEY uniq_compute_nodes0host0hypervisor_hostname0deleted (`host`, `hypervisor_hostname`, `deleted`),
         UNIQUE KEY compute_nodes_uuid_idx (`uuid`)
     );
+
+CREATE TABLE 
+    `pci_devices` (
+        `created_at` datetime DEFAULT NULL,
+        `updated_at` datetime DEFAULT NULL,
+        `deleted_at` datetime DEFAULT NULL,
+        `deleted` int DEFAULT NULL,
+        `id` int NOT NULL AUTO_INCREMENT,
+        `compute_node_id` int NOT NULL,
+        `address` varchar(12) NOT NULL,
+        `product_id` varchar(4) NOT NULL,
+        `vendor_id` varchar(4) NOT NULL,
+        `dev_type` varchar(8) NOT NULL,
+        `dev_id` varchar(255) DEFAULT NULL,
+        `label` varchar(255) NOT NULL,
+        `status` varchar(36) NOT NULL,
+        `extra_info` text,
+        `instance_uuid` varchar(36) DEFAULT NULL,
+        `request_id` varchar(36) DEFAULT NULL,
+        `numa_node` int DEFAULT NULL,
+        `parent_addr` varchar(12) DEFAULT NULL,
+        `uuid` varchar(36) DEFAULT NULL,
+        PRIMARY KEY (`id`),
+        CONSTRAINT `pci_devices_compute_node_id_fkey` FOREIGN KEY (`compute_node_id`) REFERENCES `compute_nodes` (`id`)
+);
+
+CREATE TABLE 
+    `instance_extra` (
+        `created_at` datetime DEFAULT NULL,
+        `updated_at` datetime DEFAULT NULL,
+        `deleted_at` datetime DEFAULT NULL,
+        `deleted` int DEFAULT NULL,
+        `id` int NOT NULL AUTO_INCREMENT,
+        `instance_uuid` varchar(36) NOT NULL,
+        `numa_topology` text,
+        `pci_requests` text,
+        `flavor` text,
+        `vcpu_model` text,
+        `migration_context` text,
+        `keypairs` text,
+        `device_metadata` text,
+        `trusted_certs` text,
+        `vpmems` text,
+        `resources` text,
+        PRIMARY KEY (`id`),
+        KEY `instance_extra_idx` (`instance_uuid`),
+        CONSTRAINT `instance_extra_instance_uuid_fkey` FOREIGN KEY (`instance_uuid`) REFERENCES `instances` (`uuid`)
+);

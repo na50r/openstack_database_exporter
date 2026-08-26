@@ -7,12 +7,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	cinderdb "github.com/vexxhost/openstack_database_exporter/internal/db/cinder"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	agentStateDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "agent_state"),
+	agentStateDesc = util.NewMetric(
 		"agent_state",
+		Namespace,
+		Subsystem,
 		[]string{
 			"uuid",
 			"hostname",
@@ -44,12 +46,17 @@ func NewAgentsCollector(db *sql.DB, logger *slog.Logger) *AgentsCollector {
 }
 
 func (c *AgentsCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- agentStateDesc
+	if !isDisabled(agentStateDesc.Key) {
+		ch <- agentStateDesc.Desc
+	}
 }
 
 func (c *AgentsCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(agentStateDesc.Key) {
+		return
+	}
 	ctx := context.Background()
-
+	send := util.NewSender(ch, c.logger, isDisabled)
 	services, err := c.queries.GetAllServices(ctx)
 	if err != nil {
 		c.logger.Error("failed to query", "error", err)
@@ -57,8 +64,8 @@ func (c *AgentsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 
 	for _, service := range services {
-		ch <- prometheus.MustNewConstMetric(
-			agentStateDesc,
+		send(agentStateDesc, prometheus.MustNewConstMetric(
+			agentStateDesc.Desc,
 			prometheus.GaugeValue,
 			float64(service.State),
 			service.Uuid.String,
@@ -67,6 +74,6 @@ func (c *AgentsCollector) Collect(ch chan<- prometheus.Metric) {
 			service.AdminState,
 			service.Zone.String,
 			service.DisabledReason.String,
-		)
+		))
 	}
 }

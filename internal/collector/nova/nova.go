@@ -5,6 +5,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
 	"github.com/vexxhost/openstack_database_exporter/internal/db"
 	placementdb "github.com/vexxhost/openstack_database_exporter/internal/db/placement"
 	"github.com/vexxhost/openstack_database_exporter/internal/util"
@@ -14,6 +15,8 @@ const (
 	Namespace = "openstack"
 	Subsystem = "nova"
 )
+
+var isDisabled = config.PConfig.IsDisabled(Subsystem)
 
 func RegisterCollectors(registry *prometheus.Registry, novaDatabaseURL, novaApiDatabaseURL, placementDatabaseURL string, projectResolver *project.Resolver, logger *slog.Logger) {
 	if novaDatabaseURL == "" || novaApiDatabaseURL == "" {

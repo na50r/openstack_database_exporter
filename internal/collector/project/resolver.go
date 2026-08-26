@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vexxhost/openstack_database_exporter/internal/api"
+
 	keystonedb "github.com/vexxhost/openstack_database_exporter/internal/db/keystone"
 )
 
@@ -59,15 +61,42 @@ func (r *Resolver) refresh() {
 		return
 	}
 
-	projects, err := r.keystoneDB.GetProjectMetrics(context.Background())
+	rows, err := r.keystoneDB.GetProjectMetrics(context.Background())
 	if err != nil {
 		r.logger.Error("Failed to load projects from keystone", "error", err)
 		return
 	}
 
+	var projects []api.ProjectInfo
+	if len(rows) < 2 {
+		r.logger.Debug("Too few projects from DB, falling back to API", "count", len(rows))
+		caller := api.GetCaller()
+		apiProjects, err := caller.GetProjectInfoWithTimeout(30)
+		if err != nil {
+			r.logger.Error("Failed to load projects from API", "error", err)
+			return
+		}
+		projects = apiProjects
+		r.logger.Debug("API project count", "count", len(apiProjects))
+
+	} else {
+		projects = make([]api.ProjectInfo, 0, len(rows))
+		for _, row := range rows {
+			projects = append(projects, api.ProjectInfo{
+				Id:          row.ID,
+				Name:        row.Name,
+				Description: row.Description,
+				Enabled:     row.Enabled.Bool,
+				DomainID:    row.DomainID,
+				ParentId:    row.ParentID,
+				IsDomain:    row.IsDomain,
+			})
+		}
+	}
+
 	newMap := make(map[string]Info, len(projects))
 	for _, p := range projects {
-		newMap[p.ID] = Info{
+		newMap[p.Id] = Info{
 			Name:     p.Name,
 			DomainID: p.DomainID,
 		}
@@ -78,7 +107,9 @@ func (r *Resolver) refresh() {
 	r.lastLoad = time.Now()
 	r.mu.Unlock()
 
-	r.logger.Info("Loaded project mappings from keystone", "count", len(newMap))
+	if len(newMap) == 0 {
+		r.logger.Warn("No project mappings loaded from keystone", "count", 0)
+	}
 }
 
 // ensureFresh triggers a refresh if the cached data is older than the TTL.
@@ -119,4 +150,19 @@ func (r *Resolver) AllProjects() map[string]Info {
 		result[k] = v
 	}
 	return result
+}
+
+// AllProjectsIds returns a snapshot of all cached project IDs.
+func (r *Resolver) AllProjectsIds() []string {
+	r.ensureFresh()
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	ids := make([]string, 0, len(r.projects))
+	for id := range r.projects {
+		ids = append(ids, id)
+	}
+
+	return ids
 }

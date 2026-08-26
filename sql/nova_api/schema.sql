@@ -62,6 +62,19 @@ CREATE TABLE IF NOT EXISTS
     );
 
 CREATE TABLE IF NOT EXISTS
+    `quota_classes` (
+        `created_at` DATETIME NULL,
+        `updated_at` DATETIME NULL,
+        `id` INT NOT NULL AUTO_INCREMENT,
+        `class_name` VARCHAR(255) NULL,
+        `resource` VARCHAR(255) NULL,
+        `hard_limit` INT NULL,
+        PRIMARY KEY (`id`),
+        UNIQUE KEY uniq_quota_classes0class_name0resource (`class_name`, `resource`),
+        KEY quota_classes_class_name_idx (`class_name`)
+    );
+
+CREATE TABLE IF NOT EXISTS
     `quota_usages` (
         `created_at` DATETIME NULL,
         `updated_at` DATETIME NULL,
@@ -77,3 +90,31 @@ CREATE TABLE IF NOT EXISTS
         KEY quota_usages_project_id_idx (`project_id`),
         KEY quota_usages_user_id_idx (`user_id`)
     );
+
+CREATE TABLE 
+    `aggregate_metadata` (
+        `created_at` datetime DEFAULT NULL,
+        `updated_at` datetime DEFAULT NULL,
+        `id` int NOT NULL AUTO_INCREMENT,
+        `aggregate_id` int NOT NULL,
+        `key` varchar(255) NOT NULL,
+        `value` varchar(255) NOT NULL,
+        PRIMARY KEY (`id`),
+        UNIQUE KEY `uniq_aggregate_metadata0aggregate_id0key` (`aggregate_id`,`key`),
+        KEY `aggregate_metadata_key_idx` (`key`),
+        CONSTRAINT `aggregate_metadata_ibfk_1` FOREIGN KEY (`aggregate_id`) REFERENCES `aggregates` (`id`)
+);
+
+CREATE TABLE 
+    `flavor_extra_specs` (
+        `created_at` datetime DEFAULT NULL,
+        `updated_at` datetime DEFAULT NULL,
+        `id` int NOT NULL AUTO_INCREMENT,
+        `flavor_id` int NOT NULL,
+        `key` varchar(255) NOT NULL,
+        `value` varchar(255) DEFAULT NULL,
+        PRIMARY KEY (`id`),
+        UNIQUE KEY `uniq_flavor_extra_specs0flavor_id0key` (`flavor_id`,`key`),
+        KEY `flavor_extra_specs_flavor_id_key_idx` (`flavor_id`,`key`),
+        CONSTRAINT `flavor_extra_specs_ibfk_1` FOREIGN KEY (`flavor_id`) REFERENCES `flavors` (`id`)
+)

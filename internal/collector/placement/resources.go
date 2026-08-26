@@ -7,19 +7,22 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	placementdb "github.com/vexxhost/openstack_database_exporter/internal/db/placement"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	placementUpDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "up"),
+	placementUpDesc = util.NewMetric(
 		"up",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
 
-	resourceTotalDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "resource_total"),
+	resourceTotalDesc = util.NewMetric(
 		"resource_total",
+		Namespace,
+		Subsystem,
 		[]string{
 			"hostname",
 			"resourcetype",
@@ -27,9 +30,10 @@ var (
 		nil,
 	)
 
-	resourceAllocationRatioDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "resource_allocation_ratio"),
+	resourceAllocationRatioDesc = util.NewMetric(
 		"resource_allocation_ratio",
+		Namespace,
+		Subsystem,
 		[]string{
 			"hostname",
 			"resourcetype",
@@ -37,9 +41,10 @@ var (
 		nil,
 	)
 
-	resourceReservedDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "resource_reserved"),
+	resourceReservedDesc = util.NewMetric(
 		"resource_reserved",
+		Namespace,
+		Subsystem,
 		[]string{
 			"hostname",
 			"resourcetype",
@@ -47,15 +52,24 @@ var (
 		nil,
 	)
 
-	resourceUsageDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "resource_usage"),
+	resourceUsageDesc = util.NewMetric(
 		"resource_usage",
+		Namespace,
+		Subsystem,
 		[]string{
 			"hostname",
 			"resourcetype",
 		},
 		nil,
 	)
+
+	resourcesAllDescs = map[string]*util.Metric{
+		placementUpDesc.Key:             placementUpDesc,
+		resourceTotalDesc.Key:           resourceTotalDesc,
+		resourceAllocationRatioDesc.Key: resourceAllocationRatioDesc,
+		resourceReservedDesc.Key:        resourceReservedDesc,
+		resourceUsageDesc.Key:           resourceUsageDesc,
+	}
 )
 
 type ResourcesCollector struct {
@@ -77,24 +91,28 @@ func NewResourcesCollector(db *sql.DB, logger *slog.Logger) *ResourcesCollector 
 }
 
 func (c *ResourcesCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- placementUpDesc
-	ch <- resourceTotalDesc
-	ch <- resourceAllocationRatioDesc
-	ch <- resourceReservedDesc
-	ch <- resourceUsageDesc
+	for key, desc := range resourcesAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *ResourcesCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(resourcesAllDescs)...) {
+		return
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	resources, err := c.queries.GetResourceMetrics(ctx)
 	if err != nil {
 		c.logger.Error("Failed to collect placement resources", "error", err)
-		ch <- prometheus.MustNewConstMetric(placementUpDesc, prometheus.GaugeValue, 0)
+		send(placementUpDesc, prometheus.MustNewConstMetric(placementUpDesc.Desc, prometheus.GaugeValue, 0))
 		return
 	}
 
-	ch <- prometheus.MustNewConstMetric(placementUpDesc, prometheus.GaugeValue, 1)
+	send(placementUpDesc, prometheus.MustNewConstMetric(placementUpDesc.Desc, prometheus.GaugeValue, 1))
 
 	for _, resource := range resources {
 		hostname := ""
@@ -108,36 +126,40 @@ func (c *ResourcesCollector) Collect(ch chan<- prometheus.Metric) {
 
 		used := resource.Used
 
-		ch <- prometheus.MustNewConstMetric(
-			resourceTotalDesc,
-			prometheus.GaugeValue,
-			float64(resource.Total),
-			hostname,
-			resourceType,
-		)
+		send(resourceTotalDesc,
+			prometheus.MustNewConstMetric(
+				resourceTotalDesc.Desc,
+				prometheus.GaugeValue,
+				float64(resource.Total),
+				hostname,
+				resourceType,
+			))
 
-		ch <- prometheus.MustNewConstMetric(
-			resourceAllocationRatioDesc,
-			prometheus.GaugeValue,
-			allocationRatio,
-			hostname,
-			resourceType,
-		)
+		send(resourceAllocationRatioDesc,
+			prometheus.MustNewConstMetric(
+				resourceAllocationRatioDesc.Desc,
+				prometheus.GaugeValue,
+				allocationRatio,
+				hostname,
+				resourceType,
+			))
 
-		ch <- prometheus.MustNewConstMetric(
-			resourceReservedDesc,
-			prometheus.GaugeValue,
-			float64(resource.Reserved),
-			hostname,
-			resourceType,
-		)
+		send(resourceReservedDesc,
+			prometheus.MustNewConstMetric(
+				resourceReservedDesc.Desc,
+				prometheus.GaugeValue,
+				float64(resource.Reserved),
+				hostname,
+				resourceType,
+			))
 
-		ch <- prometheus.MustNewConstMetric(
-			resourceUsageDesc,
-			prometheus.GaugeValue,
-			float64(used),
-			hostname,
-			resourceType,
-		)
+		send(resourceUsageDesc,
+			prometheus.MustNewConstMetric(
+				resourceUsageDesc.Desc,
+				prometheus.GaugeValue,
+				float64(used),
+				hostname,
+				resourceType,
+			))
 	}
 }

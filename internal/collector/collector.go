@@ -60,7 +60,7 @@ func NewRegistry(cfg Config, logger *slog.Logger) *prometheus.Registry {
 	projectResolver := project.NewResolver(logger, keystoneQueries, cfg.ProjectCacheTTL)
 
 	cinder.RegisterCollectors(reg, cfg.CinderDatabaseURL, projectResolver, logger)
-	glance.RegisterCollectors(reg, cfg.GlanceDatabaseURL, logger)
+	glance.RegisterCollectors(reg, cfg.GlanceDatabaseURL, projectResolver, logger)
 	heat.RegisterCollectors(reg, cfg.HeatDatabaseURL, logger)
 	ironic.RegisterCollectors(reg, cfg.IronicDatabaseURL, logger)
 	keystone.RegisterCollectors(reg, cfg.KeystoneDatabaseURL, logger)
@@ -68,7 +68,7 @@ func NewRegistry(cfg Config, logger *slog.Logger) *prometheus.Registry {
 	manila.RegisterCollectors(reg, cfg.ManilaDatabaseURL, logger)
 	neutron.RegisterCollectors(reg, cfg.NeutronDatabaseURL, projectResolver, logger)
 	nova.RegisterCollectors(reg, cfg.NovaDatabaseURL, cfg.NovaAPIDatabaseURL, cfg.PlacementDatabaseURL, projectResolver, logger)
-	octavia.RegisterCollectors(reg, cfg.OctaviaDatabaseURL, logger)
+	octavia.RegisterCollectors(reg, cfg.OctaviaDatabaseURL, logger, projectResolver)
 	placement.RegisterCollectors(reg, cfg.PlacementDatabaseURL, logger)
 
 	return reg

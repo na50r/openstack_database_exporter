@@ -146,6 +146,47 @@ type Instance struct {
 	ComputeID              sql.NullInt64
 }
 
+type InstanceExtra struct {
+	CreatedAt        sql.NullTime
+	UpdatedAt        sql.NullTime
+	DeletedAt        sql.NullTime
+	Deleted          sql.NullInt32
+	ID               int32
+	InstanceUuid     string
+	NumaTopology     sql.NullString
+	PciRequests      sql.NullString
+	Flavor           sql.NullString
+	VcpuModel        sql.NullString
+	MigrationContext sql.NullString
+	Keypairs         sql.NullString
+	DeviceMetadata   sql.NullString
+	TrustedCerts     sql.NullString
+	Vpmems           sql.NullString
+	Resources        sql.NullString
+}
+
+type PciDevice struct {
+	CreatedAt     sql.NullTime
+	UpdatedAt     sql.NullTime
+	DeletedAt     sql.NullTime
+	Deleted       sql.NullInt32
+	ID            int32
+	ComputeNodeID int32
+	Address       string
+	ProductID     string
+	VendorID      string
+	DevType       string
+	DevID         sql.NullString
+	Label         string
+	Status        string
+	ExtraInfo     sql.NullString
+	InstanceUuid  sql.NullString
+	RequestID     sql.NullString
+	NumaNode      sql.NullInt32
+	ParentAddr    sql.NullString
+	Uuid          sql.NullString
+}
+
 type Service struct {
 	CreatedAt      sql.NullTime
 	UpdatedAt      sql.NullTime

@@ -125,7 +125,8 @@ SELECT
     launched_at,
     terminated_at,
     instance_type_id,
-    deleted
+    deleted,
+    node
 FROM instances
 WHERE deleted = 0
 `
@@ -149,6 +150,7 @@ type GetInstancesRow struct {
 	TerminatedAt     sql.NullTime
 	InstanceTypeID   sql.NullInt32
 	Deleted          sql.NullInt32
+	Node             sql.NullString
 }
 
 func (q *Queries) GetInstances(ctx context.Context) ([]GetInstancesRow, error) {
@@ -179,6 +181,78 @@ func (q *Queries) GetInstances(ctx context.Context) ([]GetInstancesRow, error) {
 			&i.TerminatedAt,
 			&i.InstanceTypeID,
 			&i.Deleted,
+			&i.Node,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const GetPCIDevices = `-- name: GetPCIDevices :many
+SELECT
+    p.id,
+    p.instance_uuid,
+    p.compute_node_id,
+    p.status,
+    c.hypervisor_hostname,
+    c.host,
+    i.project_id,
+    ie.pci_requests,
+    i.hostname as instance_name,
+    i.instance_type_id,
+    p.product_id,
+    p.vendor_id
+FROM pci_devices p
+LEFT JOIN compute_nodes c on c.id = p.compute_node_id
+LEFT JOIN instances i on i.uuid = p.instance_uuid
+LEFT JOIN instance_extra ie on ie.instance_uuid = p.instance_uuid
+`
+
+type GetPCIDevicesRow struct {
+	ID                 int32
+	InstanceUuid       sql.NullString
+	ComputeNodeID      int32
+	Status             string
+	HypervisorHostname sql.NullString
+	Host               sql.NullString
+	ProjectID          sql.NullString
+	PciRequests        sql.NullString
+	InstanceName       sql.NullString
+	InstanceTypeID     sql.NullInt32
+	ProductID          string
+	VendorID           string
+}
+
+func (q *Queries) GetPCIDevices(ctx context.Context) ([]GetPCIDevicesRow, error) {
+	rows, err := q.db.QueryContext(ctx, GetPCIDevices)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetPCIDevicesRow
+	for rows.Next() {
+		var i GetPCIDevicesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.InstanceUuid,
+			&i.ComputeNodeID,
+			&i.Status,
+			&i.HypervisorHostname,
+			&i.Host,
+			&i.ProjectID,
+			&i.PciRequests,
+			&i.InstanceName,
+			&i.InstanceTypeID,
+			&i.ProductID,
+			&i.VendorID,
 		); err != nil {
 			return nil, err
 		}
@@ -206,7 +280,8 @@ SELECT
     forced_down,
     version,
     report_count,
-    deleted
+    deleted,
+    created_at
 FROM services
 WHERE deleted = 0
   AND last_seen_up IS NOT NULL
@@ -226,6 +301,7 @@ type GetServicesRow struct {
 	Version        sql.NullInt32
 	ReportCount    int32
 	Deleted        sql.NullInt32
+	CreatedAt      sql.NullTime
 }
 
 func (q *Queries) GetServices(ctx context.Context) ([]GetServicesRow, error) {
@@ -250,6 +326,7 @@ func (q *Queries) GetServices(ctx context.Context) ([]GetServicesRow, error) {
 			&i.Version,
 			&i.ReportCount,
 			&i.Deleted,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

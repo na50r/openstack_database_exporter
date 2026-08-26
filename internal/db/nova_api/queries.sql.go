@@ -170,6 +170,144 @@ func (q *Queries) GetFlavors(ctx context.Context) ([]GetFlavorsRow, error) {
 	return items, nil
 }
 
+const GetGPUAggregates = `-- name: GetGPUAggregates :many
+SELECT
+    a.id,
+    a.name,
+    GROUP_CONCAT(ah.host SEPARATOR ',') as hosts
+FROM aggregates a
+JOIN aggregate_metadata am ON am.aggregate_id = a.id 
+JOIN aggregate_hosts ah ON ah.aggregate_id = a.id
+WHERE am.key LIKE "%gpu%" AND am.value = "true"
+GROUP BY a.id, a.name
+`
+
+type GetGPUAggregatesRow struct {
+	ID    int32
+	Name  sql.NullString
+	Hosts sql.NullString
+}
+
+func (q *Queries) GetGPUAggregates(ctx context.Context) ([]GetGPUAggregatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, GetGPUAggregates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetGPUAggregatesRow
+	for rows.Next() {
+		var i GetGPUAggregatesRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Hosts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const GetGPUFlavors = `-- name: GetGPUFlavors :many
+SELECT
+    fes.value as gpu,
+    f.flavorid,
+    fes2.` + "`" + `key` + "`" + ` as aggregate_spec,
+    GROUP_CONCAT(DISTINCT ah.host ORDER BY ah.host SEPARATOR ', ') as hosts,
+    f.name,
+    f.id 
+FROM
+    flavor_extra_specs fes 
+JOIN flavors f on f.id = fes.flavor_id
+JOIN flavor_extra_specs fes2 on fes2.flavor_id = fes.flavor_id
+JOIN aggregate_metadata am 
+    ON am.` + "`" + `key` + "`" + ` = REPLACE(fes2.` + "`" + `key` + "`" + `, "aggregate_instance_extra_specs:", "")
+    AND am.value = fes2.value
+JOIN aggregate_hosts ah 
+    ON ah.aggregate_id = am.aggregate_id
+WHERE fes.` + "`" + `key` + "`" + ` = "pci_passthrough:alias" 
+AND fes2.` + "`" + `key` + "`" + ` LIKE "aggregate_instance_extra_specs%"
+GROUP BY f.flavorid, fes.value, fes2.` + "`" + `key` + "`" + `
+`
+
+type GetGPUFlavorsRow struct {
+	Gpu           sql.NullString
+	Flavorid      string
+	AggregateSpec string
+	Hosts         sql.NullString
+	Name          string
+	ID            int32
+}
+
+func (q *Queries) GetGPUFlavors(ctx context.Context) ([]GetGPUFlavorsRow, error) {
+	rows, err := q.db.QueryContext(ctx, GetGPUFlavors)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetGPUFlavorsRow
+	for rows.Next() {
+		var i GetGPUFlavorsRow
+		if err := rows.Scan(
+			&i.Gpu,
+			&i.Flavorid,
+			&i.AggregateSpec,
+			&i.Hosts,
+			&i.Name,
+			&i.ID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const GetQuotaClassDefaults = `-- name: GetQuotaClassDefaults :many
+SELECT 
+    resource,
+    hard_limit
+FROM quota_classes
+WHERE class_name = 'default'
+`
+
+type GetQuotaClassDefaultsRow struct {
+	Resource  sql.NullString
+	HardLimit sql.NullInt32
+}
+
+func (q *Queries) GetQuotaClassDefaults(ctx context.Context) ([]GetQuotaClassDefaultsRow, error) {
+	rows, err := q.db.QueryContext(ctx, GetQuotaClassDefaults)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetQuotaClassDefaultsRow
+	for rows.Next() {
+		var i GetQuotaClassDefaultsRow
+		if err := rows.Scan(&i.Resource, &i.HardLimit); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const GetQuotaUsages = `-- name: GetQuotaUsages :many
 SELECT 
     id,

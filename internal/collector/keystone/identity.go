@@ -5,15 +5,19 @@ import (
 	"log/slog"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	keystoneUpDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "up"),
+	keystoneUpDesc = util.NewMetric(
 		"up",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
+	isDisabled = config.PConfig.IsDisabled(Subsystem)
 )
 
 type IdentityCollector struct {
@@ -39,7 +43,9 @@ func NewIdentityCollector(db *sql.DB, logger *slog.Logger) *IdentityCollector {
 }
 
 func (c *IdentityCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- keystoneUpDesc
+	if !isDisabled(domainsCountDesc.Key) {
+		ch <- keystoneUpDesc.Desc
+	}
 	c.domainsCollector.Describe(ch)
 	c.projectsCollector.Describe(ch)
 	c.groupsCollector.Describe(ch)
@@ -73,9 +79,10 @@ func (c *IdentityCollector) Collect(ch chan<- prometheus.Metric) {
 	if hasError {
 		upValue = 0
 	}
-	ch <- prometheus.MustNewConstMetric(
-		keystoneUpDesc,
+	send := util.NewSender(ch, c.logger, isDisabled)
+	send(keystoneUpDesc, prometheus.MustNewConstMetric(
+		keystoneUpDesc.Desc,
 		prometheus.GaugeValue,
 		upValue,
-	)
+	))
 }

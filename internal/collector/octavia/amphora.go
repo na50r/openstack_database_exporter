@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	amphoraStatusDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "amphora_status"),
+	amphoraStatusDesc = util.NewMetric(
 		"amphora_status",
+		Namespace,
+		Subsystem,
 		[]string{
 			"id",
 			"loadbalancer_id",
@@ -28,12 +29,18 @@ var (
 		nil,
 	)
 
-	totalAmphoraeDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "total_amphorae"),
+	totalAmphoraeDesc = util.NewMetric(
 		"total_amphorae",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
+
+	amphoraAllDescs = map[string]*util.Metric{
+		amphoraStatusDesc.Key : amphoraStatusDesc,
+		totalAmphoraeDesc.Key : totalAmphoraeDesc,
+	}
 )
 
 type AmphoraCollector struct {
@@ -55,12 +62,19 @@ func NewAmphoraCollector(db *sql.DB, logger *slog.Logger) *AmphoraCollector {
 }
 
 func (c *AmphoraCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- amphoraStatusDesc
-	ch <- totalAmphoraeDesc
+	for key, desc := range amphoraAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *AmphoraCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(amphoraAllDescs)...) {
+		return
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	amphorae, err := c.queries.GetAllAmphora(ctx)
 	if err != nil {
@@ -74,8 +88,9 @@ func (c *AmphoraCollector) Collect(ch chan<- prometheus.Metric) {
 			certExp = amphora.CertExpiration.Time.Format(time.RFC3339)
 		}
 
-		ch <- prometheus.MustNewConstMetric(
-			amphoraStatusDesc,
+		send(amphoraStatusDesc,
+			prometheus.MustNewConstMetric(
+			amphoraStatusDesc.Desc,
 			prometheus.GaugeValue,
 			util.StatusToValue(amphora.Status, []string{
 				"BOOTING",
@@ -83,7 +98,6 @@ func (c *AmphoraCollector) Collect(ch chan<- prometheus.Metric) {
 				"READY",
 				"PENDING_CREATE",
 				"PENDING_DELETE",
-				"DELETED",
 				"ERROR",
 			}),
 			amphora.ID,
@@ -94,12 +108,13 @@ func (c *AmphoraCollector) Collect(ch chan<- prometheus.Metric) {
 			amphora.LbNetworkIp.String,
 			amphora.HaIp.String,
 			certExp,
-		)
+		))
 	}
 
-	ch <- prometheus.MustNewConstMetric(
-		totalAmphoraeDesc,
+	send(totalAmphoraeDesc,
+		prometheus.MustNewConstMetric(
+		totalAmphoraeDesc.Desc,
 		prometheus.GaugeValue,
 		float64(len(amphorae)),
-	)
+	))
 }

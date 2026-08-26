@@ -5,6 +5,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
 	"github.com/vexxhost/openstack_database_exporter/internal/db"
 	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
@@ -13,6 +14,8 @@ const (
 	Namespace = "openstack"
 	Subsystem = "cinder"
 )
+
+var isDisabled = config.PConfig.IsDisabled(Subsystem)
 
 func RegisterCollectors(registry *prometheus.Registry, databaseURL string, projectResolver *project.Resolver, logger *slog.Logger) {
 	if databaseURL == "" {
@@ -30,7 +33,7 @@ func RegisterCollectors(registry *prometheus.Registry, databaseURL string, proje
 	registry.MustRegister(NewAgentsCollector(conn, logger))
 	registry.MustRegister(NewLimitsCollector(conn, logger, projectResolver))
 	registry.MustRegister(NewSnapshotsCollector(conn, logger))
-	registry.MustRegister(NewVolumesCollector(conn, logger))
+	registry.MustRegister(NewVolumesCollector(conn, logger, projectResolver))
 
 	logger.Info("Registered collectors", "service", "cinder")
 }

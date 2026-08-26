@@ -4,6 +4,7 @@ import (
 	"log/slog"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
 	"github.com/vexxhost/openstack_database_exporter/internal/db"
 	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
@@ -12,6 +13,8 @@ const (
 	Namespace = "openstack"
 	Subsystem = "placement"
 )
+
+var isDisabled = config.PConfig.IsDisabled(Subsystem)
 
 func RegisterCollectors(registry *prometheus.Registry, databaseURL string, logger *slog.Logger) {
 	if databaseURL == "" {

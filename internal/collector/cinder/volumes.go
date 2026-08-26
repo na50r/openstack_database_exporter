@@ -7,21 +7,25 @@ import (
 	"strconv"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/vexxhost/openstack_database_exporter/internal/api"
+	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
 	cinderdb "github.com/vexxhost/openstack_database_exporter/internal/db/cinder"
 	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	volumesUpDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "up"),
+	volumesUpDesc = util.NewMetric(
 		"up",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
 
-	volumeGbDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "volume_gb"),
+	volumeGbDesc = util.NewMetric(
 		"volume_gb",
+		Namespace,
+		Subsystem,
 		[]string{
 			"id",
 			"name",
@@ -29,6 +33,7 @@ var (
 			"availability_zone",
 			"bootable",
 			"tenant_id",
+			"tenant",
 			"user_id",
 			"volume_type",
 			"server_id",
@@ -36,15 +41,17 @@ var (
 		nil,
 	)
 
-	volumeStatusDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "volume_status"),
+	volumeStatusDesc = util.NewMetric(
 		"volume_status",
+		Namespace,
+		Subsystem,
 		[]string{
 			"id",
 			"name",
 			"status",
 			"bootable",
 			"tenant_id",
+			"tenant",
 			"size",
 			"volume_type",
 			"server_id",
@@ -52,30 +59,68 @@ var (
 		nil,
 	)
 
-	volumeStatusCounterDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "volume_status_counter"),
+	volumeStatusCounterDesc = util.NewMetric(
 		"volume_status_counter",
+		Namespace,
+		Subsystem,
+		[]string{"status"},
+		nil,
+	)
+
+	volumesDesc = util.NewMetric(
+		"volumes",
+		Namespace,
+		Subsystem,
+		nil,
+		nil,
+	)
+
+	poolCapFreeDesc = util.NewMetric(
+		"pool_capacity_free_gb",
+		Namespace,
+		Subsystem,
 		[]string{
-			"status",
+			"name",
+			"volume_backend_name",
+			"vendor_name",
 		},
 		nil,
 	)
 
-	volumesDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "volumes"),
-		"volumes",
-		nil,
+	poolCapTotalDesc = util.NewMetric(
+		"pool_capacity_total_gb",
+		Namespace,
+		Subsystem,
+		[]string{
+			"name",
+			"volume_backend_name",
+			"vendor_name",
+		},
 		nil,
 	)
+
+	volumeAllDescs = map[string]*util.Metric{
+		"up":                    volumesUpDesc,
+		"volume_gb":             volumeGbDesc,
+		"volume_status":         volumeStatusDesc,
+		"volume_status_counter": volumeStatusCounterDesc,
+		"volumes":               volumesDesc,
+	}
+
+	poolCapAllDescs = map[string]*util.Metric{
+		"pool_capacity_free_gb":  poolCapFreeDesc,
+		"pool_capacity_total_gb": poolCapTotalDesc,
+	}
 )
 
 type VolumesCollector struct {
-	db      *sql.DB
-	queries *cinderdb.Queries
-	logger  *slog.Logger
+	db              *sql.DB
+	queries         *cinderdb.Queries
+	logger          *slog.Logger
+	projectResolver *project.Resolver
 }
 
-func NewVolumesCollector(db *sql.DB, logger *slog.Logger) *VolumesCollector {
+func NewVolumesCollector(db *sql.DB, logger *slog.Logger, projectResolver *project.Resolver) *VolumesCollector {
 	return &VolumesCollector{
 		db:      db,
 		queries: cinderdb.New(db),
@@ -84,24 +129,28 @@ func NewVolumesCollector(db *sql.DB, logger *slog.Logger) *VolumesCollector {
 			"subsystem", Subsystem,
 			"collector", "volumes",
 		),
+		projectResolver: projectResolver,
 	}
 }
 
 func (c *VolumesCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- volumesDesc
-	ch <- volumeGbDesc
-	ch <- volumeStatusDesc
-	ch <- volumeStatusCounterDesc
-	ch <- volumesUpDesc
+	for key, desc := range volumeAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *VolumesCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(volumeAllDescs)...) {
+		return
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	volumes, err := c.queries.GetAllVolumes(ctx)
 	if err != nil {
-		ch <- prometheus.MustNewConstMetric(volumesUpDesc, prometheus.GaugeValue, 0)
-
+		send(volumesUpDesc, prometheus.MustNewConstMetric(volumesUpDesc.Desc, prometheus.GaugeValue, 0))
 		c.logger.Error("failed to query", "error", err)
 		return
 	}
@@ -132,8 +181,10 @@ func (c *VolumesCollector) Collect(ch chan<- prometheus.Metric) {
 	for _, volume := range volumes {
 		volume_status_counter[volume.Status.String]++
 
-		ch <- prometheus.MustNewConstMetric(
-			volumeGbDesc,
+		projectName, _ := c.projectResolver.Resolve(volume.ProjectID.String)
+
+		send(volumeGbDesc, prometheus.MustNewConstMetric(
+			volumeGbDesc.Desc,
 			prometheus.GaugeValue,
 			float64(volume.Size.Int32),
 			volume.ID,
@@ -142,13 +193,14 @@ func (c *VolumesCollector) Collect(ch chan<- prometheus.Metric) {
 			volume.AvailabilityZone.String,
 			strconv.FormatBool(volume.Bootable.Bool),
 			volume.ProjectID.String,
+			projectName,
 			volume.UserID.String,
 			volume.VolumeType.String,
 			volume.ServerID.String,
-		)
+		))
 
-		ch <- prometheus.MustNewConstMetric(
-			volumeStatusDesc,
+		send(volumeStatusDesc, prometheus.MustNewConstMetric(
+			volumeStatusDesc.Desc,
 			prometheus.GaugeValue,
 			util.StatusToValue(volume.Status.String, []string{
 				"creating",
@@ -177,26 +229,67 @@ func (c *VolumesCollector) Collect(ch chan<- prometheus.Metric) {
 			volume.Status.String,
 			strconv.FormatBool(volume.Bootable.Bool),
 			volume.ProjectID.String,
+			projectName,
 			strconv.Itoa(int(volume.Size.Int32)),
 			volume.VolumeType.String,
 			volume.ServerID.String,
-		)
+		))
 	}
 
 	for status, count := range volume_status_counter {
-		ch <- prometheus.MustNewConstMetric(
-			volumeStatusCounterDesc,
+		send(volumeStatusCounterDesc, prometheus.MustNewConstMetric(
+			volumeStatusCounterDesc.Desc,
 			prometheus.GaugeValue,
 			float64(count),
 			status,
-		)
+		))
 	}
 
-	ch <- prometheus.MustNewConstMetric(
-		volumesDesc,
+	send(volumesDesc, prometheus.MustNewConstMetric(
+		volumesDesc.Desc,
 		prometheus.GaugeValue,
 		float64(len(volumes)),
-	)
+	))
 
-	ch <- prometheus.MustNewConstMetric(volumesUpDesc, prometheus.GaugeValue, 1)
+	send(volumesUpDesc, prometheus.MustNewConstMetric(volumesUpDesc.Desc, prometheus.GaugeValue, 1))
+	c.collectPoolCapacity(ch)
+}
+
+func (c *VolumesCollector) collectPoolCapacity(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(poolCapAllDescs)...) {
+		return
+	}
+	send := util.NewSender(ch, c.logger, isDisabled)
+	caller := api.GetCaller()
+	var err error
+	var poolCaps []api.PoolCapacity
+	if caller != nil {
+		poolCaps, err = caller.GetPoolCapacitiesWithTimeout(30)
+		if err != nil {
+			c.logger.Error("failed to call cinder volume pool cap endpoint")
+			poolCaps = []api.PoolCapacity{}
+		}
+	} else {
+		poolCaps = []api.PoolCapacity{}
+	}
+
+	for _, poolCap := range poolCaps {
+		send(poolCapFreeDesc, prometheus.MustNewConstMetric(
+			poolCapFreeDesc.Desc,
+			prometheus.GaugeValue,
+			poolCap.FreeCapacityGB,
+			poolCap.Name,
+			poolCap.VolumeBackendName,
+			poolCap.VendorName,
+		))
+
+		send(poolCapTotalDesc, prometheus.MustNewConstMetric(
+			poolCapTotalDesc.Desc,
+			prometheus.GaugeValue,
+			poolCap.TotalCapacityGB,
+			poolCap.Name,
+			poolCap.VolumeBackendName,
+			poolCap.VendorName,
+		))
+	}
 }

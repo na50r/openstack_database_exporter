@@ -24,6 +24,15 @@ type AggregateHost struct {
 	AggregateID int32
 }
 
+type AggregateMetadatum struct {
+	CreatedAt   sql.NullTime
+	UpdatedAt   sql.NullTime
+	ID          int32
+	AggregateID int32
+	Key         string
+	Value       string
+}
+
 type Flavor struct {
 	CreatedAt   sql.NullTime
 	UpdatedAt   sql.NullTime
@@ -42,12 +51,30 @@ type Flavor struct {
 	Description sql.NullString
 }
 
+type FlavorExtraSpec struct {
+	CreatedAt sql.NullTime
+	UpdatedAt sql.NullTime
+	ID        int32
+	FlavorID  int32
+	Key       string
+	Value     sql.NullString
+}
+
 type Quota struct {
 	ID        int32
 	CreatedAt sql.NullTime
 	UpdatedAt sql.NullTime
 	ProjectID sql.NullString
 	Resource  string
+	HardLimit sql.NullInt32
+}
+
+type QuotaClass struct {
+	CreatedAt sql.NullTime
+	UpdatedAt sql.NullTime
+	ID        int32
+	ClassName sql.NullString
+	Resource  sql.NullString
 	HardLimit sql.NullInt32
 }
 

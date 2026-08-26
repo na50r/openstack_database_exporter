@@ -6,9 +6,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/vexxhost/openstack_database_exporter/internal/collector/project"
+	"github.com/vexxhost/openstack_database_exporter/internal/config"
 	"github.com/vexxhost/openstack_database_exporter/internal/db/nova"
 	"github.com/vexxhost/openstack_database_exporter/internal/db/nova_api"
 	"github.com/vexxhost/openstack_database_exporter/internal/db/placement"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 // QuotasCollector collects metrics about Nova quotas
@@ -18,7 +20,7 @@ type QuotasCollector struct {
 	novaAPIDB       *nova_api.Queries
 	placementDB     *placement.Queries
 	projectResolver *project.Resolver
-	quotaMetrics    map[string]*prometheus.Desc
+	quotaMetrics    map[string]*util.Metric
 }
 
 // NewQuotasCollector creates a new quotas collector
@@ -33,88 +35,102 @@ func NewQuotasCollector(logger *slog.Logger, novaDB *nova.Queries, novaAPIDB *no
 		novaAPIDB:       novaAPIDB,
 		placementDB:     placementDB,
 		projectResolver: projectResolver,
-		quotaMetrics: map[string]*prometheus.Desc{
-			"quota_cores": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_cores"),
+		quotaMetrics: map[string]*util.Metric{
+			"quota_cores": util.NewMetric(
 				"quota_cores",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_fixed_ips": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_fixed_ips"),
+			"quota_fixed_ips": util.NewMetric(
 				"quota_fixed_ips",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_floating_ips": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_floating_ips"),
+			"quota_floating_ips": util.NewMetric(
 				"quota_floating_ips",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_injected_file_content_bytes": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_injected_file_content_bytes"),
+			"quota_injected_file_content_bytes": util.NewMetric(
 				"quota_injected_file_content_bytes",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_injected_file_path_bytes": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_injected_file_path_bytes"),
+			"quota_injected_file_path_bytes": util.NewMetric(
 				"quota_injected_file_path_bytes",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_injected_files": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_injected_files"),
+			"quota_injected_files": util.NewMetric(
 				"quota_injected_files",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_instances": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_instances"),
+			"quota_instances": util.NewMetric(
 				"quota_instances",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_key_pairs": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_key_pairs"),
+			"quota_key_pairs": util.NewMetric(
 				"quota_key_pairs",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_metadata_items": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_metadata_items"),
+			"quota_metadata_items": util.NewMetric(
 				"quota_metadata_items",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_ram": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_ram"),
+			"quota_ram": util.NewMetric(
 				"quota_ram",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_security_group_rules": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_security_group_rules"),
+			"quota_security_group_rules": util.NewMetric(
 				"quota_security_group_rules",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_security_groups": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_security_groups"),
+			"quota_security_groups": util.NewMetric(
 				"quota_security_groups",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_server_group_members": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_server_group_members"),
+			"quota_server_group_members": util.NewMetric(
 				"quota_server_group_members",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
-			"quota_server_groups": prometheus.NewDesc(
-				prometheus.BuildFQName(Namespace, Subsystem, "quota_server_groups"),
+			"quota_server_groups": util.NewMetric(
 				"quota_server_groups",
+				Namespace,
+				Subsystem,
 				[]string{"domain_id", "tenant", "type"},
 				nil,
 			),
@@ -125,7 +141,7 @@ func NewQuotasCollector(logger *slog.Logger, novaDB *nova.Queries, novaAPIDB *no
 // Describe implements the prometheus.Collector interface
 func (c *QuotasCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, desc := range c.quotaMetrics {
-		ch <- desc
+		ch <- desc.Desc
 	}
 }
 
@@ -135,7 +151,11 @@ func (c *QuotasCollector) Collect(ch chan<- prometheus.Metric) error {
 }
 
 func (c *QuotasCollector) collectQuotaMetrics(ch chan<- prometheus.Metric) error {
+	if isDisabled(util.MapKeys(c.quotaMetrics)...) {
+		return nil
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	// Get quotas (hard limits)
 	quotas, err := c.novaAPIDB.GetQuotas(ctx)
@@ -194,36 +214,32 @@ func (c *QuotasCollector) collectQuotaMetrics(ch chan<- prometheus.Metric) error
 		projectHasQuota[projectID][resource] = true
 	}
 
-	// Define default quota values (used when no explicit quota is set)
-	defaultQuotas := map[string]float64{
-		"cores":                       20,
-		"fixed_ips":                   -1,
-		"floating_ips":                -1,
-		"injected_file_content_bytes": 10240,
-		"injected_file_path_bytes":    255,
-		"injected_files":              5,
-		"instances":                   10,
-		"key_pairs":                   100,
-		"metadata_items":              128,
-		"ram":                         51200,
-		"security_group_rules":        -1,
-		"security_groups":             10,
-		"server_group_members":        10,
-		"server_groups":               10,
+	// Get default quota class overrides from DB (class_name = 'default')
+	dbDefaults := make(map[string]float64)
+	quotaClassDefaults, err := c.novaAPIDB.GetQuotaClassDefaults(ctx)
+	if err != nil {
+		c.logger.Error("Failed to get quota class defaults", "error", err)
+	} else {
+		for _, qc := range quotaClassDefaults {
+			if qc.Resource.Valid {
+				dbDefaults[qc.Resource.String] = float64(qc.HardLimit.Int32)
+			}
+		}
 	}
 
-	// Get all unique project IDs from both limits and placement usage
-	allProjects := make(map[string]bool)
-	for projectID := range limitsByProject {
-		allProjects[projectID] = true
+	// Override hardcoded defaults with DB quota_classes defaults
+	defaultQuotas := config.PConfig.Nova.GetNovaDefaultQuotas()
+	for k, v := range dbDefaults {
+		defaultQuotas[k] = v
 	}
-	for projectID := range instanceCountByProject {
-		allProjects[projectID] = true
-	}
+
+	// Iterate ALL projects from keystone — default quotas apply to every project
+	allProjectInfos := c.projectResolver.AllProjects()
 
 	// Emit metrics for each project and quota type
-	for projectID := range allProjects {
-		tenantName, domainID := c.projectResolver.Resolve(projectID)
+	for projectID, info := range allProjectInfos {
+		tenantName := info.Name
+		domainID := info.DomainID
 
 		for quotaType, defaultValue := range defaultQuotas {
 			// Get limit: use DB value if explicitly set, otherwise use default
@@ -252,9 +268,9 @@ func (c *QuotasCollector) collectQuotaMetrics(ch chan<- prometheus.Metric) error
 			// Emit the three metrics (in_use, limit, reserved) for each quota type
 			metricName := "quota_" + quotaType
 			if desc, exists := c.quotaMetrics[metricName]; exists {
-				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, usage, domainID, tenantName, "in_use")
-				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, limit, domainID, tenantName, "limit")
-				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, reserved, domainID, tenantName, "reserved")
+				send(desc, prometheus.MustNewConstMetric(desc.Desc, prometheus.GaugeValue, usage, domainID, tenantName, "in_use"))
+				send(desc, prometheus.MustNewConstMetric(desc.Desc, prometheus.GaugeValue, limit, domainID, tenantName, "limit"))
+				send(desc, prometheus.MustNewConstMetric(desc.Desc, prometheus.GaugeValue, reserved, domainID, tenantName, "reserved"))
 			}
 		}
 	}

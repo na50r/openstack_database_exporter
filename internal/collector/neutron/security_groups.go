@@ -7,15 +7,21 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	neutrondb "github.com/vexxhost/openstack_database_exporter/internal/db/neutron"
+	"github.com/vexxhost/openstack_database_exporter/internal/util"
 )
 
 var (
-	securityGroupsDesc = prometheus.NewDesc(
-		prometheus.BuildFQName(Namespace, Subsystem, "security_groups"),
+	securityGroupsDesc = util.NewMetric(
 		"security_groups",
+		Namespace,
+		Subsystem,
 		nil,
 		nil,
 	)
+
+	securityGroupsAllDescs = map[string]*util.Metric{
+		securityGroupsDesc.Key: securityGroupsDesc,
+	}
 )
 
 type SecurityGroupCollector struct {
@@ -37,11 +43,19 @@ func NewSecurityGroupCollector(db *sql.DB, logger *slog.Logger) *SecurityGroupCo
 }
 
 func (c *SecurityGroupCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- securityGroupsDesc
+	for key, desc := range securityGroupsAllDescs {
+		if !isDisabled(key) {
+			ch <- desc.Desc
+		}
+	}
 }
 
 func (c *SecurityGroupCollector) Collect(ch chan<- prometheus.Metric) {
+	if isDisabled(util.MapKeys(securityGroupsAllDescs)...) {
+		return
+	}
 	ctx := context.Background()
+	send := util.NewSender(ch, c.logger, isDisabled)
 
 	count, err := c.queries.GetSecurityGroupCount(ctx)
 	if err != nil {
@@ -49,5 +63,5 @@ func (c *SecurityGroupCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 
-	ch <- prometheus.MustNewConstMetric(securityGroupsDesc, prometheus.GaugeValue, float64(count))
+	send(securityGroupsDesc, prometheus.MustNewConstMetric(securityGroupsDesc.Desc, prometheus.GaugeValue, float64(count)))
 }
